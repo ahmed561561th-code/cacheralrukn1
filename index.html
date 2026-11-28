@@ -871,6 +871,46 @@
     </div>
   </div>
 
+  <!-- مودال التحصيل والنقدي لأوردر التيك أواي -->
+  <div id="takeawayCashModal" class="hidden fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4">
+    <div class="bg-white border-2 border-slate-900 w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b pb-2.5">
+        <div>
+          <h3 class="text-lg font-black text-slate-900">💵 تحصيل أوردر تيك أواي</h3>
+          <p class="text-[11px] font-bold text-slate-500">اكتب المدفوع أو اضغط حفظ مباشرة ليُعتبر الإجمالي هو المدفوع</p>
+        </div>
+        <button type="button" onclick="closeTakeawayCashModal()" class="text-slate-400 hover:text-slate-700 font-black text-xl">✕</button>
+      </div>
+
+      <div class="bg-slate-900 text-white p-3.5 rounded-2xl flex items-center justify-between">
+        <span class="text-xs font-bold text-slate-300">إجمالي الأوردر:</span>
+        <span class="text-2xl font-black text-amber-400"><span id="takeawayModalTotalDisplay">0</span> ج.م</span>
+      </div>
+
+      <div>
+        <label class="block text-xs font-black text-slate-700 mb-1">المبلغ النقدي / المدفوع (اختياري)</label>
+        <input type="number" id="takeawayCashPaidInput" oninput="updateTakeawayChangePreview()" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmTakeawayCashSave();}" placeholder="اتركه فارغاً ليُحسب كإجمالي الفاتورة..." class="w-full p-3 border-2 border-emerald-500 rounded-2xl text-lg font-black text-slate-900 outline-none focus:border-emerald-600">
+      </div>
+
+      <div class="flex gap-1.5 flex-wrap">
+        <button type="button" onclick="setTakeawayQuickPaid('exact')" class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-black">نفس الإجمالي</button>
+        <button type="button" onclick="addTakeawayQuickPaid(50)" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-black">+50</button>
+        <button type="button" onclick="addTakeawayQuickPaid(100)" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-black">+100</button>
+        <button type="button" onclick="addTakeawayQuickPaid(200)" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-black">+200</button>
+      </div>
+
+      <div id="takeawayChangeBox" class="p-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex items-center justify-between font-black text-sm text-emerald-900">
+        <span>الباقي للعميل:</span>
+        <span id="takeawayChangeDisplay" class="text-base">0 ج.م</span>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button type="button" onclick="closeTakeawayCashModal()" class="bg-slate-200 hover:bg-slate-300 text-slate-800 py-3 rounded-2xl font-black text-sm">إلغاء</button>
+        <button type="button" id="confirmTakeawayCashBtn" onclick="confirmTakeawayCashSave()" class="bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-2xl font-black text-sm shadow-lg">✅ حفظ وطباعة</button>
+      </div>
+    </div>
+  </div>
+
   <!-- مودال الإشعارات والتعديلات في منتصف الشاشة -->
   <div id="toastModal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
     <div class="bg-white border-2 border-slate-900 w-full max-w-sm rounded-3xl p-6 shadow-2xl text-center space-y-4">
@@ -1938,7 +1978,8 @@
       }
 
       updateAlarmState();
-      refreshAllViews(false);
+      if (window.__refreshAllTimer) clearTimeout(window.__refreshAllTimer);
+      window.__refreshAllTimer = setTimeout(() => refreshAllViews(false), 60);
     });
 
     window.switchTab = (tabName) => {
@@ -2392,7 +2433,7 @@
               </div>
             </div>
             <div class="flex items-center gap-1.5">
-              <input type="text" value="${c.notes || ''}" oninput="updateCartItemNoteDirect(${idx}, this.value)" placeholder="إضافة ملاحظة للصنف (مثال: حار، بدون عيش)..." class="flex-1 px-2.5 py-1 text-xs font-bold border border-amber-300 bg-amber-50/60 rounded-lg outline-none focus:border-amber-500">
+              <input type="text" value="${c.notes || ''}" onchange="updateCartItemNoteDirect(${idx}, this.value)" onblur="updateCartItemNoteDirect(${idx}, this.value)" placeholder="إضافة ملاحظة للصنف (مثال: حار، بدون عيش)..." class="flex-1 px-2.5 py-1 text-xs font-bold border border-amber-300 bg-amber-50/60 rounded-lg outline-none focus:border-amber-500">
               ${c.notes ? `<button type="button" onclick="clearCartItemNoteDirect(${idx})" class="px-2 py-1 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 font-black text-xs" title="حذف الملاحظة">حذف</button>` : ''}
             </div>
           </div>
@@ -2411,9 +2452,77 @@
       document.getElementById('grandTotalDisplay').textContent = subTotal + deliveryFee;
     };
 
-    window.submitPosOrder = async () => {
+    let pendingTakeawayPaymentInfo = null;
+
+    function getCurrentPosOrderTotalPreview() {
+      const subTotal = state.cart.reduce((s, c) => s + (c.price * c.qty), 0);
+      let deliveryFee = 0;
+      if (state.orderType === 'delivery') {
+        const zoneId = document.getElementById('custZone').value;
+        if (zoneId && state.zones[zoneId]) deliveryFee = Number(state.zones[zoneId].fee || 0);
+      }
+      return subTotal + deliveryFee;
+    }
+
+    window.openTakeawayCashModal = () => {
+      const total = getCurrentPosOrderTotalPreview();
+      document.getElementById('takeawayModalTotalDisplay').textContent = total;
+      const inp = document.getElementById('takeawayCashPaidInput');
+      inp.value = '';
+      updateTakeawayChangePreview();
+      document.getElementById('takeawayCashModal').classList.remove('hidden');
+      setTimeout(() => { inp.focus(); }, 50);
+    };
+
+    window.closeTakeawayCashModal = () => {
+      pendingTakeawayPaymentInfo = null;
+      document.getElementById('takeawayCashModal').classList.add('hidden');
+    };
+
+    window.updateTakeawayChangePreview = () => {
+      const total = getCurrentPosOrderTotalPreview();
+      const rawVal = document.getElementById('takeawayCashPaidInput').value;
+      const paid = rawVal === '' ? total : Math.max(0, Number(rawVal) || 0);
+      const change = Math.max(0, paid - total);
+      document.getElementById('takeawayChangeDisplay').textContent = `${change} ج.م`;
+    };
+
+    window.setTakeawayQuickPaid = (mode) => {
+      const total = getCurrentPosOrderTotalPreview();
+      const inp = document.getElementById('takeawayCashPaidInput');
+      if (mode === 'exact') inp.value = String(total);
+      updateTakeawayChangePreview();
+    };
+
+    window.addTakeawayQuickPaid = (addAmt) => {
+      const total = getCurrentPosOrderTotalPreview();
+      const inp = document.getElementById('takeawayCashPaidInput');
+      const current = inp.value === '' ? total : (Number(inp.value) || 0);
+      inp.value = String(current + Number(addAmt || 0));
+      updateTakeawayChangePreview();
+    };
+
+    window.confirmTakeawayCashSave = () => {
+      const total = getCurrentPosOrderTotalPreview();
+      const rawVal = document.getElementById('takeawayCashPaidInput').value.trim();
+      const paidAmount = rawVal === '' ? total : Math.max(0, Number(rawVal) || 0);
+      const changeAmount = Math.max(0, paidAmount - total);
+      pendingTakeawayPaymentInfo = {
+        paidAmount,
+        changeAmount,
+        cashReceivedRaw: rawVal === '' ? total : paidAmount
+      };
+      document.getElementById('takeawayCashModal').classList.add('hidden');
+      window.submitPosOrder(true);
+    };
+
+    window.submitPosOrder = async (bypassTakeawayModal = false) => {
       if (isSubmittingPosOrder) return;
       if (state.cart.length === 0) return showToastModal('اختر صنفاً واحداً على الأقل!', '⚠️');
+      if (state.orderType === 'takeaway' && !bypassTakeawayModal) {
+        openTakeawayCashModal();
+        return;
+      }
 
       isSubmittingPosOrder = true;
       const submitBtn = document.getElementById('submitPosOrderBtn');
@@ -2474,6 +2583,8 @@
             ...prevOrder,
             type: state.orderType,
             paymentMethod: state.paymentMethod,
+            cashPaid: state.orderType === 'takeaway' ? (pendingTakeawayPaymentInfo?.paidAmount ?? (subTotal + deliveryFee)) : null,
+            changeDue: state.orderType === 'takeaway' ? (pendingTakeawayPaymentInfo?.changeAmount ?? 0) : 0,
             platformTicket,
             items: state.cart,
             notes: document.getElementById('orderNotes').value.trim(),
@@ -2494,7 +2605,11 @@
           } catch (e) {
             enqueueFirebaseOp({ kind: 'update', path: `orders/${state.editingOrderId}`, data: updatedOrder });
           }
-          await triggerSeparatedPrint({ id: state.editingOrderId, ...updatedOrder });
+          if (updatedOrder.type === 'delivery') {
+            await printKitchenOnlyForOrder({ id: state.editingOrderId, ...updatedOrder });
+          } else {
+            await triggerSeparatedPrint({ id: state.editingOrderId, ...updatedOrder });
+          }
           cancelEditingMode();
           if (state.orderType === 'delivery') {
             ['custPhone1','custPhone2','custName','custAddress','custFloor','custApt','custLandmark'].forEach(id => document.getElementById(id).value = '');
@@ -2516,6 +2631,8 @@
           date: todayStr(),
           type: state.orderType,
           paymentMethod: state.paymentMethod,
+          cashPaid: state.orderType === 'takeaway' ? (pendingTakeawayPaymentInfo?.paidAmount ?? (subTotal + deliveryFee)) : null,
+          changeDue: state.orderType === 'takeaway' ? (pendingTakeawayPaymentInfo?.changeAmount ?? 0) : 0,
           source: state.editingOnlineOrderId ? 'online' : 'pos',
           platformTicket,
           items: state.cart,
@@ -2581,10 +2698,15 @@
           document.getElementById('custZone').value = '';
           document.getElementById('custDriver').value = '';
         }
-        await triggerSeparatedPrint(orderToPrint);
+        if (orderToPrint.type === 'delivery') {
+          await printKitchenOnlyForOrder(orderToPrint);
+        } else {
+          await triggerSeparatedPrint(orderToPrint);
+        }
         refreshAllViews(false);
         showToastModal(`تم حفظ وطباعة الأوردر #${orderToPrint.orderNumber} بنجاح`, '✅');
       } finally {
+        pendingTakeawayPaymentInfo = null;
         isSubmittingPosOrder = false;
         if (submitBtn) submitBtn.disabled = false;
       }
@@ -2769,7 +2891,11 @@
         }
 
         persistLocalSnapshot();
-        await triggerSeparatedPrint(finalOrderToPrint);
+        if (finalOrderToPrint.type === 'delivery') {
+          await printKitchenOnlyForOrder(finalOrderToPrint);
+        } else {
+          await triggerSeparatedPrint(finalOrderToPrint);
+        }
         refreshAllViews(false);
         showToastModal(`تم قبول الطلب الأونلاين برقم #${finalOrderToPrint.orderNumber} وطباعته`, '✅');
       } finally {
@@ -4199,105 +4325,101 @@
       const deliveryCustomerHtml = (isDelivery && order.customer) ? `
         <div style="font-size:10.5px; font-weight:800; line-height:1.45; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
           <div>العميل: ${order.customer.name || '-'}</div>
-          <div>الهاتف: ${order.customer.phone1 || '-'}${order.customer.phone2 ? ' / ' + order.customer.phone2 : ''}</div>
+          <div>الهاتف: ${order.customer.phone1 || '-'}${order.customer.phone2 ? ` / ${order.customer.phone2}` : ''}</div>
           <div>العنوان: ${order.customer.zoneName ? order.customer.zoneName + ' - ' : ''}${order.customer.address || '-'}</div>
           ${order.customer.landmark ? `<div>علامة مميزة: ${order.customer.landmark}</div>` : ''}
-          ${(order.customer.floor || order.customer.apt) ? `<div>الدور: ${order.customer.floor || '-'} | الشقة: ${order.customer.apt || '-'}</div>` : ''}
+          <div>الدور: ${order.customer.floor || '-'} | الشقة: ${order.customer.apt || '-'}</div>
         </div>
       ` : '';
 
       return `
         <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:4px;">
-            <div style="font-size:15px; font-weight:900;">بون المطبخ</div>
-            <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:900; margin-top:2px;">
-              <span>رقم الاوردر: #${order.orderNumber}</span>
-              <span>النوع: ${typeLabel}</span>
-            </div>
-            ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:12.5px; font-weight:900; padding:2px; margin-top:3px;">شباك طلبات: ${order.platformTicket}</div>` : ''}
-            <div style="font-size:10px; font-weight:800; margin-top:2px;">
-              التاريخ: ${datePart} | الوقت: ${timePart}
-            </div>
+          <div style="border:2px solid #000; text-align:center; font-size:15px; font-weight:900; padding:2.5px; margin-bottom:4px;">
+            اوردر #${order.orderNumber}
+          </div>
+          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:13px; font-weight:900; padding:2px; margin-bottom:4px;">رقم الشباك: ${order.platformTicket}</div>` : ''}
+          <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:900; border-bottom:1px dashed #000; padding-bottom:3px; margin-bottom:4px;">
+            <span>النوع: ${typeLabel}</span>
+            <span>${datePart} | ${timePart}</span>
           </div>
           ${deliveryCustomerHtml}
           <table style="width:100%; border-collapse:collapse; font-family:'Tajawal',sans-serif;">
             <thead>
-              <tr style="border-bottom:2px solid #000; font-size:11.5px; font-weight:900;">
-                <th style="text-align:right; padding:2.5px 2px;">الصنف</th>
-                <th style="text-align:center; padding:2.5px 2px;">العدد</th>
+              <tr style="border-bottom:1.5px solid #000; font-size:11.5px; font-weight:900;">
+                <th style="text-align:right; padding:3px 2px;">الصنف</th>
+                <th style="text-align:center; padding:3px 2px; width:46px;">العدد</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
-          ${order.notes ? `<div style="margin-top:5px; padding:4px; border:2px solid #000; font-size:11.5px; font-weight:900;">ملاحظات: ${order.notes}</div>` : ''}
+          ${order.notes ? `<div style="margin-top:5px; padding:4px; border:1px dashed #000; font-size:11px; font-weight:900;">ملاحظات: ${order.notes}</div>` : ''}
         </div>
       `;
     }
 
     function buildCashierInvoiceHTML(order) {
-      const dateText = `${order.date || todayStr()} — ${new Date(order.createdAt || Date.now()).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}`;
+      const nowObj = new Date(order.createdAt || Date.now());
+      const datePart = order.date || todayStr();
+      const timePart = nowObj.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
       const isDelivery = order.type === 'delivery';
-      const payText = order.paymentMethod === 'visa' ? 'دفع فيزا (Visa)' : 'دفع نقدي (كاش)';
+      const typeLabel = isDelivery ? 'دليفري' : 'تيك أواي';
+      const payLabel = order.paymentMethod === 'visa' ? 'فيزا (Visa)' : 'نقدي (كاش)';
       const qrUrl = buildMenuQrSvgDataUri(MENU_ORDER_URL);
 
-      const itemsRowsHtml = (order.items || []).map(i => `
-        <tr style="border-bottom:1px dotted #999; font-family:'Tajawal',sans-serif;">
-          <td style="padding:3px 2px; font-size:10.5px; font-weight:800; font-family:'Tajawal',sans-serif;">
+      const rowsHtml = (order.items || []).map(i => `
+        <tr style="border-bottom:1px dotted #888; font-family:'Tajawal',sans-serif;">
+          <td style="padding:3px 2px; font-size:11px; font-weight:800; font-family:'Tajawal',sans-serif;">
             <div>${i.name}</div>
-            ${i.notes ? `<div style="font-size:9px; font-weight:700;">ملاحظة: ${i.notes}</div>` : ''}
+            ${i.notes ? `<div style="font-size:9.5px; font-weight:700;">(${i.notes})</div>` : ''}
           </td>
-          <td style="text-align:center; padding:3px 2px; font-size:10.5px; font-weight:900; font-family:'Tajawal',sans-serif;">${i.qty}</td>
-          <td style="text-align:left; padding:3px 2px; font-size:10.5px; font-weight:900; font-family:'Tajawal',sans-serif;">${i.qty * i.price}</td>
+          <td style="text-align:center; padding:3px 2px; font-size:11px; font-weight:800; font-family:'Tajawal',sans-serif;">${i.qty}</td>
+          <td style="text-align:left; padding:3px 2px; font-size:11px; font-weight:800; font-family:'Tajawal',sans-serif;">${i.qty * i.price}</td>
         </tr>
       `).join('');
+
+      const customerBlockHtml = (isDelivery && order.customer) ? `
+        <div style="font-size:10px; font-weight:800; line-height:1.45; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
+          <div>العميل: ${order.customer.name || '-'}</div>
+          <div>الهاتف: ${order.customer.phone1 || '-'}${order.customer.phone2 ? ` / ${order.customer.phone2}` : ''}</div>
+          <div>العنوان: ${order.customer.zoneName ? order.customer.zoneName + ' - ' : ''}${order.customer.address || '-'}</div>
+          ${order.customer.landmark ? `<div>علامة مميزة: ${order.customer.landmark}</div>` : ''}
+          <div>الدور: ${order.customer.floor || '-'} | الشقة: ${order.customer.apt || '-'}</div>
+          ${order.driverName ? `<div>الطيار: ${order.driverName}</div>` : ''}
+        </div>
+      ` : '';
 
       return `
         <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
           <div style="text-align:center; margin-bottom:4px;">
-            <div style="font-size:15px; font-weight:900;">مطعم الركن الشامي</div>
-            <div style="font-size:10px; font-weight:700;">أشهي الماكولات السورية</div>
+            <div style="font-size:15.5px; font-weight:900; line-height:1.2;">مطعم الركن الشامي</div>
+            <div style="font-size:10.5px; font-weight:700; margin-top:1px;">أشهي الماكولات السورية</div>
           </div>
-
-          <div style="border:2px solid #000; text-align:center; font-size:13.5px; font-weight:900; padding:2px; margin-bottom:4px;">
+          <div style="border:2px solid #000; text-align:center; font-size:14px; font-weight:900; padding:2px; margin-bottom:4px;">
             اوردر #${order.orderNumber}
           </div>
-
-          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:12.5px; font-weight:900; padding:2px; margin-bottom:4px;">شباك طلبات: ${order.platformTicket}</div>` : ''}
-
-          <div style="text-align:center; font-size:10px; font-weight:800; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
-            <div>طريقة الدفع: ${payText}</div>
-            <div style="font-size:9.5px; font-weight:700; margin-top:1px;">${dateText}</div>
+          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:12px; font-weight:900; padding:2px; margin-bottom:4px;">رقم الشباك: ${order.platformTicket}</div>` : ''}
+          <div style="text-align:center; font-size:10.5px; font-weight:800; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
+            <div>النوع: ${typeLabel} — الدفع: ${payLabel}</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:1px;">${datePart} — ${timePart}</div>
           </div>
-
-          ${(isDelivery && order.customer) ? `
-            <div style="font-size:10px; line-height:1.4; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
-              <div>العميل: ${order.customer.name}</div>
-              <div>الهاتف: ${order.customer.phone1}${order.customer.phone2 ? ' / ' + order.customer.phone2 : ''}</div>
-              <div>العنوان: ${order.customer.zoneName ? order.customer.zoneName + ' - ' : ''}${order.customer.address}</div>
-              ${order.customer.landmark ? `<div>علامة مميزة: ${order.customer.landmark}</div>` : ''}
-              <div>الدور: ${order.customer.floor || '-'} | الشقة: ${order.customer.apt || '-'}</div>
-              <div>الطيار: ${order.driverName || 'غير محدد'}</div>
-            </div>
-          ` : ''}
-
+          ${customerBlockHtml}
           <table style="width:100%; border-collapse:collapse; font-family:'Tajawal',sans-serif;">
             <thead>
-              <tr style="border-bottom:1px dashed #000; font-size:10px; font-weight:900;">
+              <tr style="border-bottom:1.5px solid #000; font-size:10.5px; font-weight:900;">
                 <th style="text-align:right; padding:2.5px 2px;">الصنف</th>
                 <th style="text-align:center; padding:2.5px 2px;">العدد</th>
                 <th style="text-align:left; padding:2.5px 2px;">السعر</th>
               </tr>
             </thead>
-            <tbody>${itemsRowsHtml}</tbody>
+            <tbody>${rowsHtml}</tbody>
           </table>
-
           <div style="margin-top:4px; border-top:1px dashed #000; padding-top:4px; font-size:11px; font-weight:900;">
-            <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
+            <div style="display:flex; justify-content:space-between;">
               <span>المجموع:</span>
               <span>${order.subTotal} ج.م</span>
             </div>
-            ${isDelivery ? `
-              <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
+            ${order.deliveryFee ? `
+              <div style="display:flex; justify-content:space-between;">
                 <span>التوصيل:</span>
                 <span>${order.deliveryFee} ج.م</span>
               </div>
@@ -4306,11 +4428,20 @@
               <span>الإجمالي:</span>
               <span>${order.total} ج.م</span>
             </div>
+            ${(!isDelivery && order.cashPaid !== undefined && order.cashPaid !== null) ? `
+              <div style="display:flex; justify-content:space-between; font-size:10.5px; margin-top:2px;">
+                <span>المدفوع:</span>
+                <span>${order.cashPaid} ج.م</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; font-size:10.5px;">
+                <span>الباقي:</span>
+                <span>${Number(order.changeDue || 0)} ج.م</span>
+              </div>
+            ` : ''}
           </div>
-
-          <div style="margin-top:6px; padding-top:5px; border-top:1px dashed #000; text-align:center;">
-            <img src="${qrUrl}" alt="QR Menu" style="width:82px; height:82px; margin:0 auto; display:block;" />
-            <div style="font-size:9.5px; font-weight:900; margin-top:2px;">امسح الكود لزيارة المنيو</div>
+          <div style="margin-top:5px; padding-top:4px; border-top:1px dashed #000; text-align:center;">
+            <img src="${qrUrl}" alt="QR Menu" style="width:76px; height:76px; margin:0 auto; display:block;" />
+            <div style="font-size:9.5px; font-weight:800; margin-top:2px;">امسح الكود لزيارة المنيو</div>
             <div style="font-size:9.5px; font-weight:700; margin-top:2px;">شكراً لطلبكم من الركن الشامي</div>
             ${getStorePhonesFooterHTML()}
           </div>
@@ -4318,52 +4449,10 @@
       `;
     }
 
-    async function printSingleTicket(ticketHtml, targetPrinterName) {
-      const printArea = document.getElementById('printArea');
-      printArea.innerHTML = ticketHtml;
-      printArea.classList.remove('hidden');
-
-      try {
-        if (window.desktopBridge && typeof window.desktopBridge.printHtml === 'function') {
-          await window.desktopBridge.printHtml({ html: ticketHtml, printerName: targetPrinterName || '' });
-          return;
-        }
-        if (window.electronAPI && typeof window.electronAPI.printHtml === 'function') {
-          await window.electronAPI.printHtml({ html: ticketHtml, printerName: targetPrinterName || '' });
-          return;
-        }
-        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
-          window.chrome.webview.postMessage(JSON.stringify({
-            action: 'printHtml',
-            html: ticketHtml,
-            printerName: targetPrinterName || ''
-          }));
-        }
-      } catch (e) {}
-
-      await new Promise((resolve) => {
-        const imgs = Array.from(printArea.querySelectorAll('img'));
-        if (imgs.length === 0) return resolve();
-        let doneCount = 0;
-        const finish = () => {
-          doneCount += 1;
-          if (doneCount >= imgs.length) resolve();
-        };
-        imgs.forEach((img) => {
-          if (img.complete) finish();
-          else {
-            img.addEventListener('load', finish, { once: true });
-            img.addEventListener('error', finish, { once: true });
-          }
-        });
-        setTimeout(resolve, 350);
-      });
-
-      window.print();
-
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      printArea.classList.add('hidden');
-      printArea.innerHTML = '';
+    async function printKitchenOnlyForOrder(order) {
+      const kitchenPrinter = getEffectivePrinter('kitchen');
+      const kitchenHtml = buildKitchenTicketHTML(order);
+      await printSingleTicket(kitchenHtml, kitchenPrinter);
     }
 
     async function triggerSeparatedPrint(order) {
@@ -4380,82 +4469,124 @@
     window.printCategoryItemsReport = async () => {
       const grouped = buildGroupedCategorySales();
       const catNames = Object.keys(grouped);
-      if (catNames.length === 0) return showToastModal('لا توجد مبيعات أصناف لطباعتها اليوم!', '⚠️');
+      const nowText = new Date().toLocaleString('ar-EG');
 
-      const { totalSales, cashSales, visaSales, validOrders } = getShiftCashAndVisaTotals();
-      const sectionsHtml = catNames.map(catName => {
+      let grandQty = 0;
+      let grandRevenue = 0;
+
+      const sectionsHtml = catNames.length ? catNames.map(catName => {
         const g = grouped[catName];
-        const rows = Object.entries(g.items).map(([iName, info]) => `
-          <tr style="border-bottom:1px dotted #999; color:#000;">
-            <td style="padding:2.5px 0; font-size:10px; font-weight:800; color:#000;">${iName}</td>
-            <td style="text-align:center; padding:2.5px 0; font-size:10px; font-weight:900; color:#000;">${info.qty}</td>
-            <td style="text-align:left; padding:2.5px 0; font-size:10px; font-weight:900; color:#000;">${info.revenue}</td>
+        grandQty += g.catTotalQty;
+        grandRevenue += g.catTotalRevenue;
+
+        const itemsRows = Object.entries(g.items).map(([iName, info]) => `
+          <tr style="border-bottom:1px dotted #000; font-family:'Tajawal',sans-serif;">
+            <td style="padding:3px 2px; font-size:11px; font-weight:800; color:#000;">${iName}</td>
+            <td style="text-align:center; padding:3px 2px; font-size:11px; font-weight:900; color:#000; width:38px;">${info.qty}</td>
+            <td style="text-align:left; padding:3px 2px; font-size:11px; font-weight:900; color:#000;">${info.revenue}</td>
           </tr>
         `).join('');
 
         return `
-          <div style="margin-top:5px; border:2px solid #000; padding:4px; color:#000;">
-            <div style="border-bottom:2px solid #000; padding:2.5px 3px; font-size:11.5px; font-weight:900; color:#000;">
-              <span>قسم: ${catName}</span>
+          <div style="margin-bottom:8px; border-bottom:1.5px solid #000; padding-bottom:5px; font-family:'Tajawal',sans-serif; color:#000;">
+            <div style="font-size:12.5px; font-weight:900; background:#f1f5f9; padding:2px 4px; border:1px solid #000; margin-bottom:3px; color:#000;">
+              ${catName}
             </div>
-            <table style="width:100%; border-collapse:collapse; margin-top:2px; color:#000;">
+            <table style="width:100%; border-collapse:collapse; font-family:'Tajawal',sans-serif;">
               <thead>
-                <tr style="border-bottom:1px solid #000; font-size:9.5px; font-weight:900; color:#000;">
-                  <th style="text-align:right;">الصنف</th>
-                  <th style="text-align:center;">الكمية</th>
-                  <th style="text-align:left;">الإجمالي</th>
+                <tr style="border-bottom:1px solid #000; font-size:10px; font-weight:900; color:#000;">
+                  <th style="text-align:right; padding:2px;">الصنف</th>
+                  <th style="text-align:center; padding:2px;">العدد</th>
+                  <th style="text-align:left; padding:2px;">الإجمالي</th>
                 </tr>
               </thead>
-              <tbody>${rows}</tbody>
+              <tbody>${itemsRows}</tbody>
             </table>
-            <div style="display:flex; justify-content:space-between; border-top:2px solid #000; margin-top:3px; padding-top:3px; font-size:11px; font-weight:900; color:#000;">
+            <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:900; margin-top:3px; color:#000;">
               <span>إجمالي ${catName} (${g.catTotalQty}):</span>
               <span>${g.catTotalRevenue} ج.م</span>
             </div>
           </div>
         `;
-      }).join('');
+      }).join('') : `<div style="text-align:center; font-size:11px; font-weight:800; padding:8px; color:#000;">لا توجد مبيعات أصناف اليوم</div>`;
 
       const html = `
-        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:4px;">
-            <div style="font-size:15px; font-weight:900;">مطعم الركن الشامي</div>
-            <div style="font-size:11.5px; font-weight:900;">تقرير مبيعات الأصناف حسب الأقسام</div>
-            <div style="font-size:9.5px;">${new Date().toLocaleString('ar-EG')}</div>
+        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:900; box-sizing:border-box;">
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:6px;">
+            <div style="font-size:15px; font-weight:900; color:#000;">مطعم الركن الشامي</div>
+            <div style="font-size:12px; font-weight:900; margin-top:2px; color:#000;">تقرير الأصناف بالأقسام</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:2px; color:#000;">${nowText}</div>
           </div>
           ${sectionsHtml}
-          <div style="margin-top:6px; border-top:2px solid #000; padding-top:4px; font-size:11px; font-weight:900; line-height:1.55;">
-            <div style="display:flex; justify-content:space-between;"><span>عدد الأوردرات:</span><span>${validOrders.length}</span></div>
-            <div style="display:flex; justify-content:space-between;"><span>مبيعات النقدي:</span><span>${cashSales} ج.م</span></div>
-            <div style="display:flex; justify-content:space-between;"><span>مبيعات الفيزا:</span><span>${visaSales} ج.م</span></div>
-            <div style="display:flex; justify-content:space-between; font-size:12.5px; border-top:1px dashed #000; padding-top:3px;"><span>الإجمالي العام:</span><span>${totalSales} ج.م</span></div>
+          <div style="border-top:2px solid #000; padding-top:4px; font-size:12px; font-weight:900; color:#000;">
+            <div style="display:flex; justify-content:space-between;"><span>إجمالي عدد الأصناف:</span><span>${grandQty}</span></div>
+            <div style="display:flex; justify-content:space-between; font-size:13px; margin-top:2px;"><span>إجمالي مبيعات الأصناف:</span><span>${grandRevenue} ج.م</span></div>
           </div>
-          ${getStorePhonesFooterHTML()}
         </div>
       `;
+
       await printSingleTicket(html, getEffectivePrinter('cashier'));
     };
 
     window.printShiftSummary = async () => {
       const { validOrders, totalSales, cashSales, visaSales } = getShiftCashAndVisaTotals();
       const html = `
-        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; border:2px solid #000; font-weight:900; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:4px;">
-            <div style="font-size:14.5px;">مطعم الركن الشامي</div>
-            <div style="font-size:12px;">تقرير ملخص الوردية</div>
-            <div style="font-size:9.5px; font-weight:700;">${new Date().toLocaleString('ar-EG')}</div>
+        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:900; box-sizing:border-box;">
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:6px;">
+            <div style="font-size:15px;">مطعم الركن الشامي</div>
+            <div style="font-size:12px; margin-top:2px;">ملخص الوردية الحالية</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:2px;">${new Date().toLocaleString('ar-EG')}</div>
           </div>
-          <div style="font-size:11px; line-height:1.55;">
-            <div>عدد الأوردرات المنفذة: ${validOrders.length}</div>
-            <div>مبيعات النقدي (كاش): ${cashSales} ج.م</div>
-            <div>مبيعات الفيزا (Visa): ${visaSales} ج.م</div>
-            <div style="font-size:12.5px; border-top:1px dashed #000; margin-top:3px; padding-top:3px;">إجمالي المبيعات: ${totalSales} ج.م</div>
+          <div style="font-size:11px; line-height:1.6;">
+            <div style="display:flex; justify-content:space-between;"><span>عدد الأوردرات:</span><span>${validOrders.length}</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>مبيعات النقد (كاش):</span><span>${cashSales} ج.م</span></div>
+            <div style="display:flex; justify-content:space-between;"><span>مبيعات الفيزا:</span><span>${visaSales} ج.م</span></div>
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; border-top:1.5px solid #000; padding-top:3px; margin-top:3px;"><span>إجمالي المبيعات:</span><span>${totalSales} ج.م</span></div>
           </div>
-          ${getStorePhonesFooterHTML()}
         </div>
       `;
       await printSingleTicket(html, getEffectivePrinter('cashier'));
     };
+
+    function printSingleTicket(htmlContent, printerName = '') {
+      return new Promise((resolve) => {
+        if (window.desktopBridge && typeof window.desktopBridge.printHtml === 'function') {
+          Promise.resolve(window.desktopBridge.printHtml(htmlContent, printerName)).finally(resolve);
+          return;
+        }
+        if (window.electronAPI && typeof window.electronAPI.printHtml === 'function') {
+          Promise.resolve(window.electronAPI.printHtml({ html: htmlContent, printer: printerName })).finally(resolve);
+          return;
+        }
+        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+          window.chrome.webview.postMessage(JSON.stringify({
+            action: 'printHtml',
+            printer: printerName,
+            html: htmlContent
+          }));
+        }
+
+        const area = document.getElementById('printArea');
+        area.innerHTML = htmlContent;
+        area.classList.remove('hidden');
+
+        const imgs = Array.from(area.querySelectorAll('img'));
+        Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(r => {
+          img.onload = r;
+          img.onerror = r;
+          setTimeout(r, 400);
+        }))).then(() => {
+          setTimeout(() => {
+            window.print();
+            setTimeout(() => {
+              area.classList.add('hidden');
+              area.innerHTML = '';
+              resolve();
+            }, 350);
+          }, 120);
+        });
+      });
+    }
   </script>
 </body>
 </html>
