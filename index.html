@@ -53,7 +53,7 @@
       }
       @page { size: 80mm auto; margin: 0mm; }
     }
-  </style>
+    </style>
 </head>
 <body class="h-screen flex flex-col overflow-hidden">
 
@@ -558,7 +558,10 @@
             <p class="text-xs text-slate-500 font-bold">اختر اليوم الذي تريد مراجعته لعرض فواتيره المستقلة وإعادة طباعتها</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <input type="date" id="monthFilterDate" onchange="renderMonthSales()" class="p-2 border rounded-xl text-xs font-black bg-slate-50">
+            <input type="date" id="monthFilterDate" onchange="renderMonthSales()" oninput="renderMonthSales()" class="p-2 border rounded-xl text-xs font-black bg-slate-50 cursor-pointer">
+            <select id="monthAvailableDaysSelect" onchange="pickDayFromMonthSelect(this.value)" class="p-2 border rounded-xl text-xs font-black bg-slate-50">
+              <option value="">-- أيام سابقة --</option>
+            </select>
             <button onclick="setDayFilterToday()" class="bg-slate-800 text-white px-3 py-2 rounded-xl text-xs font-black">فواتير اليوم</button>
             <button onclick="clearAllMonthOperations()" class="bg-red-600 hover:bg-red-700 text-white px-3.5 py-2 rounded-xl text-xs font-black shadow">🗑️ حذف عمليات الشهر بالكامل</button>
           </div>
@@ -623,14 +626,14 @@
             <select id="cashierPrinterSelect" onchange="syncPrinterInputFromSelect('cashier')" class="w-full p-2.5 border rounded-xl font-bold text-sm bg-slate-50 mb-1.5">
               <option value="">-- اختر طابعة الكاشير من الويندوز --</option>
             </select>
-            <input type="text" id="cashierPrinterInput" placeholder="أو اكتب اسم الطابعة بالضبط كما في الويندوز" class="w-full p-2 border rounded-xl font-bold text-xs">
+            <input type="text" id="cashierPrinterInput" placeholder="cashier" class="w-full p-2 border rounded-xl font-bold text-xs">
           </div>
           <div>
             <label class="block text-xs font-black text-slate-700 mb-1">طابعة التحضير (المطبخ) — اختر من طابعات الويندوز:</label>
             <select id="kitchenPrinterSelect" onchange="syncPrinterInputFromSelect('kitchen')" class="w-full p-2.5 border rounded-xl font-bold text-sm bg-slate-50 mb-1.5">
               <option value="">-- اختر طابعة المطبخ من الويندوز --</option>
             </select>
-            <input type="text" id="kitchenPrinterInput" placeholder="أو اكتب اسم الطابعة بالضبط كما في الويندوز" class="w-full p-2 border rounded-xl font-bold text-xs">
+            <input type="text" id="kitchenPrinterInput" placeholder="L1" class="w-full p-2 border rounded-xl font-bold text-xs">
           </div>
           <div class="flex flex-wrap gap-2">
             <button onclick="savePrinterSettings()" class="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-black text-xs">💾 حفظ الطابعات والأرقام</button>
@@ -892,6 +895,8 @@
     const LOCAL_PHONE_ORDERS_KEY = "rukn_pos_phone_orders_computer_v1";
     const LOCAL_PENDING_SYNC_KEY = "rukn_pos_pending_firebase_sync_v1";
     const LOCAL_SESSION_USER_KEY = "rukn_pos_logged_user_v1";
+    const DEFAULT_CASHIER_PRINTER = "cashier";
+    const DEFAULT_KITCHEN_PRINTER = "L1";
 
     const ALL_PAGE_PERMISSIONS = [
       { id: 'pos', label: '🛒 الكاشير' },
@@ -914,7 +919,25 @@
     const app = initializeApp(firebaseConfig);
     const db = getDatabase(app);
 
-    const calendarTodayStr = () => new Date().toISOString().split('T')[0];
+    const calendarTodayStr = () => {
+      const n = new Date();
+      const y = n.getFullYear();
+      const m = String(n.getMonth() + 1).padStart(2, '0');
+      const d = String(n.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    };
+
+    const normalizeDateStr = (val) => {
+      if (!val) return calendarTodayStr();
+      const s = String(val).trim();
+      const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (m) return m[1];
+      const dt = new Date(s);
+      if (!isNaN(dt.getTime())) {
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      }
+      return calendarTodayStr();
+    };
 
     let state = {
       categories: {},
@@ -950,10 +973,28 @@
       editingNoteIndex: null
     };
 
-    const todayStr = () => state.shiftDate || calendarTodayStr();
+    let isSubmittingPosOrder = false;
+    const processingOnlineOrderIds = new Set();
+
+    const todayStr = () => normalizeDateStr(state.shiftDate || calendarTodayStr());
+
+    function getActiveTabName() {
+      const sec = document.querySelector('.tab-section:not(.hidden)');
+      return sec ? sec.id.replace('tab-', '') : 'pos';
+    }
+
+    function refreshAllViews(forceAll = false) {
+      const activeTab = getActiveTabName();
+      if (forceAll || activeTab === 'ordersPage') renderOrdersPage();
+      if (forceAll || activeTab === 'online') renderOnlineOrders();
+      if (forceAll || activeTab === 'activeDelivery') renderActiveDelivery();
+      if (forceAll || activeTab === 'driverSettlement') renderDriverSettlement();
+      if (forceAll || activeTab === 'reports') renderReports();
+      if (forceAll || activeTab === 'monthSales') renderMonthSales();
+    }
 
     function formatShiftDateLabel(isoDate) {
-      const [y, m, d] = (isoDate || calendarTodayStr()).split('-').map(Number);
+      const [y, m, d] = normalizeDateStr(isoDate).split('-').map(Number);
       const dt = new Date(y || 2026, (m || 1) - 1, d || 1);
       return dt.toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' });
     }
@@ -977,10 +1018,10 @@
       }
     }
     setInterval(updateClockAndNetBadge, 1000);
-    setInterval(persistLocalSnapshot, 30000);
+    setInterval(persistLocalSnapshot, 60000);
     setInterval(() => {
       if (navigator.onLine) flushPendingFirebaseQueue();
-    }, 5000);
+    }, 8000);
     updateClockAndNetBadge();
     setTimeout(() => {
       if (window.desktopBridge || window.electronAPI || (window.chrome && window.chrome.webview)) {
@@ -1037,7 +1078,7 @@
           state.customers = snap.customers || {};
           state.orders = snap.orders || {};
           state.systemUsers = snap.systemUsers || [];
-          state.shiftDate = snap.shiftDate || calendarTodayStr();
+          state.shiftDate = normalizeDateStr(snap.shiftDate || calendarTodayStr());
           state.orderCounter = snap.orderCounter || 1;
           state.storeOpen = snap.storeOpen !== undefined ? snap.storeOpen : true;
           if (snap.presetNotes) state.presetNotes = snap.presetNotes;
@@ -1047,7 +1088,7 @@
         }
         const ledgerRaw = localStorage.getItem(LOCAL_MONTH_LEDGER_KEY);
         if (ledgerRaw) {
-          state.monthLedger = JSON.parse(ledgerRaw) || [];
+          state.monthLedger = (JSON.parse(ledgerRaw) || []).map(x => ({ ...x, date: normalizeDateStr(x.date || x.rawOrder?.date || x.rawOrder?.createdAt) }));
         }
         const phoneRaw = localStorage.getItem(LOCAL_PHONE_ORDERS_KEY);
         if (phoneRaw) {
@@ -1095,10 +1136,21 @@
             } else if (op.kind === 'push') {
               await push(ref(db, op.path), op.data);
             } else if (op.kind === 'create_order') {
+              const localTempOrder = op.tempId && state.orders[op.tempId] ? state.orders[op.tempId] : null;
+              const alreadySyncedByClientId = op.data?.clientOrderId && Object.values(state.orders).some(
+                o => o && !String(o.id || '').startsWith('local_') && o.clientOrderId === op.data.clientOrderId
+              );
+              if (alreadySyncedByClientId) {
+                if (op.tempId && state.orders[op.tempId]) delete state.orders[op.tempId];
+                continue;
+              }
+              let assignedNum = Number(localTempOrder?.orderNumber || op.data.orderNumber || 1);
               const counterRef = ref(db, 'meta/dailyCounter');
-              let assignedNum = op.data.orderNumber || 1;
               await runTransaction(counterRef, (curr) => {
-                assignedNum = curr || assignedNum;
+                const currentRemote = Number(curr || 0);
+                if (currentRemote > assignedNum) {
+                  assignedNum = currentRemote;
+                }
                 return assignedNum + 1;
               });
               const payload = { ...op.data, orderNumber: assignedNum, syncedFromOffline: true };
@@ -1125,7 +1177,7 @@
       if (!isPhoneOrder) return;
       const entry = {
         archivedAt: new Date().toISOString(),
-        date: order.date || todayStr(),
+        date: normalizeDateStr(order.date || order.createdAt || todayStr()),
         orderNumber: order.orderNumber || 'أونلاين',
         type: order.type || 'delivery',
         paymentMethod: order.paymentMethod || 'cash',
@@ -1170,24 +1222,30 @@
       showToastModal(`تم حفظ ملف أوردرات التليفون (${phoneOrdersList.length} أوردر) على الكمبيوتر`, '💾');
     };
 
-    function recordOrderInMonthLedger(order) {
+    function recordOrderInMonthLedger(order, skipRender = false) {
       if (!order || order.status === 'pending_online' || order.status === 'rejected' || order.status === 'cancelled') return;
-      const dStr = (order.date || todayStr());
+      const dStr = normalizeDateStr(order.date || order.createdAt || todayStr());
+      const cleanOrder = { ...order, date: dStr };
       const entry = {
-        id: order.id || `${order.orderNumber}_${order.createdAt || Date.now()}`,
-        orderNumber: order.orderNumber,
+        id: cleanOrder.id || `ordnum_${dStr}_${cleanOrder.orderNumber || ''}_${cleanOrder.createdAt || ''}`,
+        orderNumber: cleanOrder.orderNumber,
         date: dStr,
-        type: order.type || 'takeaway',
-        paymentMethod: order.paymentMethod || 'cash',
-        customerName: order.customer?.name || 'عميل نقدي/تيك أواي',
-        total: Number(order.total || 0),
-        rawOrder: order
+        type: cleanOrder.type || 'takeaway',
+        paymentMethod: cleanOrder.paymentMethod || 'cash',
+        customerName: cleanOrder.customer?.name || 'عميل نقدي/تيك أواي',
+        total: Number(cleanOrder.total || 0),
+        rawOrder: cleanOrder
       };
-      const idx = state.monthLedger.findIndex(x => String(x.id) === String(entry.id));
-      if (idx >= 0) state.monthLedger[idx] = entry;
+      const idx = state.monthLedger.findIndex(x =>
+        String(x.id) === String(entry.id) ||
+        (x.date === entry.date && x.orderNumber && entry.orderNumber && String(x.orderNumber) === String(entry.orderNumber) && Number(x.total) === Number(entry.total))
+      );
+      if (idx >= 0) state.monthLedger[idx] = { ...state.monthLedger[idx], ...entry };
       else state.monthLedger.unshift(entry);
-      persistLocalSnapshot();
-      renderMonthSales();
+      if (!skipRender) {
+        persistLocalSnapshot();
+        if (getActiveTabName() === 'monthSales') renderMonthSales();
+      }
     }
 
     window.clearAllMonthOperations = async () => {
@@ -1239,10 +1297,10 @@
         if (snap.customers) { state.customers = snap.customers; await set(ref(db, 'customers'), snap.customers); }
         if (snap.orders) { state.orders = snap.orders; await set(ref(db, 'orders'), snap.orders); }
         if (snap.systemUsers) { state.systemUsers = snap.systemUsers; await set(ref(db, 'systemUsers'), snap.systemUsers); }
-        if (snap.shiftDate) { state.shiftDate = snap.shiftDate; await set(ref(db, 'meta/shiftDate'), snap.shiftDate); }
+        if (snap.shiftDate) { state.shiftDate = normalizeDateStr(snap.shiftDate); await set(ref(db, 'meta/shiftDate'), state.shiftDate); }
         if (snap.orderCounter) { state.orderCounter = snap.orderCounter; await set(ref(db, 'meta/dailyCounter'), snap.orderCounter); }
         if (Array.isArray(parsed.monthLedger)) {
-          state.monthLedger = parsed.monthLedger;
+          state.monthLedger = parsed.monthLedger.map(x => ({ ...x, date: normalizeDateStr(x.date || x.rawOrder?.date || x.rawOrder?.createdAt) }));
         }
         if (Array.isArray(parsed.phoneOrdersArchive)) {
           state.phoneOrdersArchive = parsed.phoneOrdersArchive;
@@ -1255,9 +1313,7 @@
         renderZones();
         renderDrivers();
         renderCustomersTable();
-        renderOrdersPage();
-        renderReports();
-        renderMonthSales();
+        refreshAllViews(true);
         renderSystemUsersList();
         applyUserPermissionsToUI();
         updateClockAndNetBadge();
@@ -1454,7 +1510,7 @@
 
     onValue(ref(db, 'meta/shiftDate'), (snap) => {
       if (snap.val()) {
-        state.shiftDate = snap.val();
+        state.shiftDate = normalizeDateStr(snap.val());
       } else {
         set(ref(db, 'meta/shiftDate'), state.shiftDate);
       }
@@ -1576,10 +1632,10 @@
       const userLabel = state.activeSessionUser?.label || state.activeSessionUser?.username || 'الكاشير';
 
       const drawerTicketHtml = `
-        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; text-align:center; font-weight:900; border:1px dashed #000;">
-          <div style="font-size:15px;">فتح درج الكاشير</div>
-          <div style="font-size:11px; font-weight:700; margin-top:2px;">المستخدم: ${userLabel}</div>
-          <div style="font-size:11px; font-weight:700;">${datePart} — ${timePart}</div>
+        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:3px; text-align:center; font-weight:900; border:1px dashed #000;">
+          <div style="font-size:13px;">فتح درج الكاشير</div>
+          <div style="font-size:10px; font-weight:700; margin-top:2px;">المستخدم: ${userLabel}</div>
+          <div style="font-size:10px; font-weight:700;">${datePart} — ${timePart}</div>
         </div>
       `;
 
@@ -1593,7 +1649,7 @@
         push(ref(db, 'drawerOpenLogs'), logEntry).catch(() => {});
       } catch (e) {}
 
-      const cashierPrinter = (localStorage.getItem('cashierPrinter') || '').trim();
+      const cashierPrinter = getEffectivePrinter('cashier');
       await printSingleTicket(drawerTicketHtml, cashierPrinter);
       showToastModal('تم إرسال أمر فتح الدرج بنجاح', '💵');
     };
@@ -1772,10 +1828,9 @@
 
     onValue(ref(db, 'meta/dailyCounter'), (snap) => {
       const remoteVal = Number(snap.val() || 0);
-      if (remoteVal > 0 && (state.pendingFirebaseSync || []).length === 0) {
+      if (remoteVal > 0 && !isSubmittingPosOrder && (state.pendingFirebaseSync || []).length === 0) {
         state.orderCounter = remoteVal;
         document.getElementById('nextOrderBadge').textContent = `#${state.orderCounter}`;
-        persistLocalSnapshot();
       }
     });
 
@@ -1784,8 +1839,7 @@
         state.categories = snap.val() || {};
       }
       renderCategories();
-      renderReports();
-      persistLocalSnapshot();
+      if (getActiveTabName() === 'reports') renderReports();
     });
 
     onValue(ref(db, 'items'), (snap) => {
@@ -1799,9 +1853,8 @@
         }
       });
       renderPosItems();
-      renderItemsMgmtTable();
-      renderReports();
-      persistLocalSnapshot();
+      if (getActiveTabName() === 'menuMgmt') renderItemsMgmtTable();
+      if (getActiveTabName() === 'reports') renderReports();
     });
 
     onValue(ref(db, 'zones'), (snap) => {
@@ -1809,7 +1862,6 @@
         state.zones = snap.val() || {};
       }
       renderZones();
-      persistLocalSnapshot();
     });
 
     onValue(ref(db, 'drivers'), (snap) => {
@@ -1817,23 +1869,37 @@
         state.drivers = snap.val() || {};
       }
       renderDrivers();
-      renderDriverSettlement();
-      persistLocalSnapshot();
+      if (getActiveTabName() === 'driverSettlement') renderDriverSettlement();
     });
 
     onValue(ref(db, 'customers'), (snap) => {
       if (snap.val() || navigator.onLine) {
         state.customers = snap.val() || {};
       }
-      renderCustomersTable();
-      persistLocalSnapshot();
+      if (getActiveTabName() === 'customers') renderCustomersTable();
+    });
+
+    onValue(ref(db, 'monthLedger'), (snap) => {
+      const val = snap.val();
+      if (val) {
+        const list = Array.isArray(val) ? val : Object.values(val);
+        list.forEach(item => {
+          if (item && item.rawOrder) {
+            recordOrderInMonthLedger({ ...item.rawOrder, date: normalizeDateStr(item.date || item.rawOrder.date || item.rawOrder.createdAt) }, true);
+          }
+        });
+        if (getActiveTabName() === 'monthSales') renderMonthSales();
+      }
     });
 
     onValue(ref(db, 'orders'), (snap) => {
       const remoteOrders = snap.val() || {};
+      const syncedClientIds = new Set(
+        Object.values(remoteOrders).map(o => o && o.clientOrderId).filter(Boolean)
+      );
       const localOnlyPending = {};
       Object.entries(state.orders || {}).forEach(([id, o]) => {
-        if (id.startsWith('local_') && o) {
+        if (id.startsWith('local_') && o && (!o.clientOrderId || !syncedClientIds.has(o.clientOrderId))) {
           localOnlyPending[id] = o;
         }
       });
@@ -1844,7 +1910,7 @@
           archivePhoneOrderForComputer({ id, ...o });
         }
         if (o && o.status !== 'pending_online' && o.status !== 'rejected' && o.status !== 'cancelled') {
-          recordOrderInMonthLedger({ id, ...o });
+          recordOrderInMonthLedger({ id, ...o }, true);
         }
       });
 
@@ -1872,13 +1938,7 @@
       }
 
       updateAlarmState();
-      renderOnlineOrders();
-      renderActiveDelivery();
-      renderOrdersPage();
-      renderDriverSettlement();
-      renderReports();
-      renderMonthSales();
-      persistLocalSnapshot();
+      refreshAllViews(false);
     });
 
     window.switchTab = (tabName) => {
@@ -1899,12 +1959,19 @@
         activeBtn.classList.add('tab-active');
         activeBtn.classList.remove('bg-slate-800');
       }
+      if (tabName === 'ordersPage') renderOrdersPage();
+      if (tabName === 'online') renderOnlineOrders();
+      if (tabName === 'activeDelivery') renderActiveDelivery();
+      if (tabName === 'driverSettlement') renderDriverSettlement();
+      if (tabName === 'reports') renderReports();
+      if (tabName === 'customers') renderCustomersTable();
       if (tabName === 'monthSales') {
         const dtInp = document.getElementById('monthFilterDate');
         if (dtInp && !dtInp.value) dtInp.value = todayStr();
         renderMonthSales();
       }
       if (tabName === 'menuMgmt') {
+        renderItemsMgmtTable();
         renderMgmtNotesList();
       }
       if (tabName === 'usersMgmt') {
@@ -1991,7 +2058,7 @@
       const p2 = state.storePhones?.phone2 || '';
       if (!p1 && !p2) return '';
       return `
-        <div style="display:flex; justify-content:center; align-items:center; gap:10px; font-size:13px; font-weight:900; margin-top:4px; font-family:'Tajawal',sans-serif;">
+        <div style="display:flex; justify-content:center; align-items:center; gap:8px; font-size:10px; font-weight:900; margin-top:3px; font-family:'Tajawal',sans-serif;">
           ${p1 ? `<span>📞 ${p1}</span>` : ''}
           ${(p1 && p2) ? `<span>|</span>` : ''}
           ${p2 ? `<span>📞 ${p2}</span>` : ''}
@@ -2007,23 +2074,23 @@
 
       const html = `
         <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
-          <div style="text-align:center; border:2px solid #000; padding:4px; margin-bottom:6px; font-size:18px; font-weight:900;">
+          <div style="text-align:center; border:2px solid #000; padding:2.5px; margin-bottom:4px; font-size:13.5px; font-weight:900;">
             *** أوردر ملغي ***
           </div>
-          <div style="text-align:center; margin-bottom:6px;">
-            <div style="font-size:21px; font-weight:900;">مطعم الركن الشامي</div>
-            <div style="font-size:13px; font-weight:700;">أشهي الماكولات السورية</div>
+          <div style="text-align:center; margin-bottom:4px;">
+            <div style="font-size:15px; font-weight:900;">مطعم الركن الشامي</div>
+            <div style="font-size:10px; font-weight:700;">أشهي الماكولات السورية</div>
           </div>
-          <div style="border:2px solid #000; text-align:center; font-size:18px; font-weight:900; padding:3px; margin-bottom:6px;">
+          <div style="border:2px solid #000; text-align:center; font-size:13.5px; font-weight:900; padding:2px; margin-bottom:4px;">
             اوردر #${order.orderNumber}
           </div>
-          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:15px; font-weight:900; padding:3px; margin-bottom:6px;">رقم الشباك: ${order.platformTicket}</div>` : ''}
-          <div style="text-align:center; font-size:13px; font-weight:800; border-bottom:1px dashed #000; padding-bottom:5px; margin-bottom:6px;">
+          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:12px; font-weight:900; padding:2px; margin-bottom:4px;">رقم الشباك: ${order.platformTicket}</div>` : ''}
+          <div style="text-align:center; font-size:10px; font-weight:800; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
             <div>طريقة الدفع: ${payText}</div>
-            <div style="font-size:12px;">${dateText}</div>
+            <div style="font-size:9.5px;">${dateText}</div>
           </div>
           ${(isDelivery && order.customer) ? `
-            <div style="font-size:13px; line-height:1.5; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+            <div style="font-size:10px; line-height:1.4; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
               <div>العميل: ${order.customer.name}</div>
               <div>الهاتف: ${order.customer.phone1}</div>
               <div>العنوان: ${order.customer.zoneName ? order.customer.zoneName + ' - ' : ''}${order.customer.address}</div>
@@ -2032,38 +2099,38 @@
               <div>الطيار: ${order.driverName || 'غير محدد'}</div>
             </div>
           ` : ''}
-          <table style="width:100%; border-collapse:collapse; font-size:13px; font-weight:900;">
+          <table style="width:100%; border-collapse:collapse; font-size:10.5px; font-weight:900;">
             <thead>
               <tr style="border-bottom:1px dashed #000;">
-                <th style="text-align:right; padding:4px 0;">الصنف</th>
-                <th style="text-align:center; padding:4px 0;">العدد</th>
-                <th style="text-align:left; padding:4px 0;">السعر</th>
+                <th style="text-align:right; padding:2.5px 0;">الصنف</th>
+                <th style="text-align:center; padding:2.5px 0;">العدد</th>
+                <th style="text-align:left; padding:2.5px 0;">السعر</th>
               </tr>
             </thead>
             <tbody>
               ${(order.items || []).map(i => `
                 <tr style="border-bottom:1px dotted #aaa;">
-                  <td style="padding:4px 0;">${i.name}${i.notes ? `<div style="font-size:11px;">(${i.notes})</div>` : ''}</td>
-                  <td style="text-align:center; padding:4px 0;">${i.qty}</td>
-                  <td style="text-align:left; padding:4px 0;">${i.qty * i.price}</td>
+                  <td style="padding:2.5px 0;">${i.name}${i.notes ? `<div style="font-size:9px;">(${i.notes})</div>` : ''}</td>
+                  <td style="text-align:center; padding:2.5px 0;">${i.qty}</td>
+                  <td style="text-align:left; padding:2.5px 0;">${i.qty * i.price}</td>
                 </tr>
               `).join('')}
             </tbody>
           </table>
-          <div style="margin-top:6px; border-top:1px dashed #000; padding-top:6px; font-size:13px; font-weight:900;">
+          <div style="margin-top:4px; border-top:1px dashed #000; padding-top:4px; font-size:10.5px; font-weight:900;">
             <div style="display:flex; justify-content:space-between;"><span>المجموع:</span><span>${order.subTotal} ج.م</span></div>
             ${order.deliveryFee ? `<div style="display:flex; justify-content:space-between;"><span>التوصيل:</span><span>${order.deliveryFee} ج.م</span></div>` : ''}
-            <div style="display:flex; justify-content:space-between; font-size:16px; margin-top:4px; border-top:1px solid #000; padding-top:4px;"><span>الإجمالي:</span><span>${order.total} ج.م</span></div>
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-top:2px; border-top:1px solid #000; padding-top:2px;"><span>الإجمالي:</span><span>${order.total} ج.م</span></div>
           </div>
-          <div style="margin-top:8px; padding-top:6px; border-top:1px dashed #000; text-align:center;">
-            <img src="${qrUrl}" alt="QR Menu" style="width:96px; height:96px; margin:0 auto; display:block;" />
-            <div style="font-size:11px; font-weight:800; margin-top:3px;">امسح الكود لزيارة المنيو</div>
-            <div style="font-size:11px; font-weight:700; margin-top:2px;">شكراً لطلبكم من الركن الشامي</div>
+          <div style="margin-top:5px; padding-top:4px; border-top:1px dashed #000; text-align:center;">
+            <img src="${qrUrl}" alt="QR Menu" style="width:76px; height:76px; margin:0 auto; display:block;" />
+            <div style="font-size:9.5px; font-weight:800; margin-top:2px;">امسح الكود لزيارة المنيو</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:2px;">شكراً لطلبكم من الركن الشامي</div>
             ${getStorePhonesFooterHTML()}
           </div>
         </div>
       `;
-      await printSingleTicket(html, localStorage.getItem('cashierPrinter'));
+      await printSingleTicket(html, getEffectivePrinter('cashier'));
     }
 
     window.loadOrderIntoPosForEdit = (orderId, isPendingOnline = false) => {
@@ -2345,61 +2412,111 @@
     };
 
     window.submitPosOrder = async () => {
+      if (isSubmittingPosOrder) return;
       if (state.cart.length === 0) return showToastModal('اختر صنفاً واحداً على الأقل!', '⚠️');
 
-      let customerData = null;
-      let driverId = '';
-      let driverName = '';
-      let deliveryFee = 0;
-      const platformTicket = document.getElementById('platformTicketNumber').value.trim();
+      isSubmittingPosOrder = true;
+      const submitBtn = document.getElementById('submitPosOrderBtn');
+      if (submitBtn) submitBtn.disabled = true;
 
-      if (state.orderType === 'delivery') {
-        const phone1 = document.getElementById('custPhone1').value.trim();
-        const name = document.getElementById('custName').value.trim();
-        const zoneId = document.getElementById('custZone').value;
-        const address = document.getElementById('custAddress').value.trim();
-        if (!phone1 || !name || !zoneId || !address) {
-          return showToastModal('يرجى إدخال: التليفون الأساسي، الاسم، المنطقة، والعنوان!', '⚠️');
+      try {
+        let customerData = null;
+        let driverId = '';
+        let driverName = '';
+        let deliveryFee = 0;
+        const platformTicket = document.getElementById('platformTicketNumber').value.trim();
+
+        if (state.orderType === 'delivery') {
+          const phone1 = document.getElementById('custPhone1').value.trim();
+          const name = document.getElementById('custName').value.trim();
+          const zoneId = document.getElementById('custZone').value;
+          const address = document.getElementById('custAddress').value.trim();
+          if (!phone1 || !name || !zoneId || !address) {
+            showToastModal('يرجى إدخال: التليفون الأساسي، الاسم، المنطقة، والعنوان!', '⚠️');
+            return;
+          }
+          const zoneObj = state.zones[zoneId] || { name: '', fee: 0 };
+          deliveryFee = Number(zoneObj.fee || 0);
+          driverId = document.getElementById('custDriver').value;
+          driverName = driverId && state.drivers[driverId] ? state.drivers[driverId].name : '';
+
+          customerData = {
+            phone1,
+            phone2: document.getElementById('custPhone2').value.trim(),
+            name,
+            zoneId,
+            zoneName: zoneObj.name,
+            address,
+            floor: document.getElementById('custFloor').value.trim(),
+            apt: document.getElementById('custApt').value.trim(),
+            landmark: document.getElementById('custLandmark').value.trim()
+          };
+
+          const existingEntry = Object.entries(state.customers).find(([k, c]) => k === phone1 || c.phone1 === phone1 || c.phone === phone1);
+          const custPayload = {
+            ...customerData,
+            ordersCount: existingEntry ? (existingEntry[1].ordersCount || 0) + 1 : 1,
+            blocked: existingEntry ? !!existingEntry[1].blocked : false
+          };
+          state.customers[existingEntry ? existingEntry[0] : phone1] = custPayload;
+          try {
+            await set(ref(db, `customers/${existingEntry ? existingEntry[0] : phone1}`), custPayload);
+          } catch (e) {
+            enqueueFirebaseOp({ kind: 'set', path: `customers/${existingEntry ? existingEntry[0] : phone1}`, data: custPayload });
+          }
         }
-        const zoneObj = state.zones[zoneId] || { name: '', fee: 0 };
-        deliveryFee = Number(zoneObj.fee || 0);
-        driverId = document.getElementById('custDriver').value;
-        driverName = driverId && state.drivers[driverId] ? state.drivers[driverId].name : '';
 
-        customerData = {
-          phone1,
-          phone2: document.getElementById('custPhone2').value.trim(),
-          name,
-          zoneId,
-          zoneName: zoneObj.name,
-          address,
-          floor: document.getElementById('custFloor').value.trim(),
-          apt: document.getElementById('custApt').value.trim(),
-          landmark: document.getElementById('custLandmark').value.trim()
-        };
+        const subTotal = state.cart.reduce((s, c) => s + (c.price * c.qty), 0);
 
-        const existingEntry = Object.entries(state.customers).find(([k, c]) => k === phone1 || c.phone1 === phone1 || c.phone === phone1);
-        const custPayload = {
-          ...customerData,
-          ordersCount: existingEntry ? (existingEntry[1].ordersCount || 0) + 1 : 1,
-          blocked: existingEntry ? !!existingEntry[1].blocked : false
-        };
-        state.customers[existingEntry ? existingEntry[0] : phone1] = custPayload;
-        try {
-          await set(ref(db, `customers/${existingEntry ? existingEntry[0] : phone1}`), custPayload);
-        } catch (e) {
-          enqueueFirebaseOp({ kind: 'set', path: `customers/${existingEntry ? existingEntry[0] : phone1}`, data: custPayload });
+        if (state.editingOrderId) {
+          const prevOrder = state.orders[state.editingOrderId] || {};
+          const updatedOrder = {
+            ...prevOrder,
+            type: state.orderType,
+            paymentMethod: state.paymentMethod,
+            platformTicket,
+            items: state.cart,
+            notes: document.getElementById('orderNotes').value.trim(),
+            subTotal,
+            deliveryFee,
+            total: subTotal + deliveryFee,
+            customer: customerData,
+            driverId,
+            driverName,
+            status: state.orderType === 'takeaway' ? 'completed' : (driverId ? 'out_for_delivery' : 'preparing'),
+            updatedAt: Date.now()
+          };
+          state.orders[state.editingOrderId] = updatedOrder;
+          recordOrderInMonthLedger({ id: state.editingOrderId, ...updatedOrder });
+          persistLocalSnapshot();
+          try {
+            await update(ref(db, `orders/${state.editingOrderId}`), updatedOrder);
+          } catch (e) {
+            enqueueFirebaseOp({ kind: 'update', path: `orders/${state.editingOrderId}`, data: updatedOrder });
+          }
+          await triggerSeparatedPrint({ id: state.editingOrderId, ...updatedOrder });
+          cancelEditingMode();
+          if (state.orderType === 'delivery') {
+            ['custPhone1','custPhone2','custName','custAddress','custFloor','custApt','custLandmark'].forEach(id => document.getElementById(id).value = '');
+            document.getElementById('custZone').value = '';
+            document.getElementById('custDriver').value = '';
+          }
+          refreshAllViews(false);
+          showToastModal(`تم حفظ التعديلات على الأوردر #${updatedOrder.orderNumber} وإعادة الطباعة`, '✅');
+          return;
         }
-      }
 
-      const subTotal = state.cart.reduce((s, c) => s + (c.price * c.qty), 0);
+        const clientOrderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const assignedNum = Number(state.orderCounter || 1);
+        const nextCounterVal = assignedNum + 1;
 
-      if (state.editingOrderId) {
-        const prevOrder = state.orders[state.editingOrderId] || {};
-        const updatedOrder = {
-          ...prevOrder,
+        const orderObj = {
+          clientOrderId,
+          orderNumber: assignedNum,
+          date: todayStr(),
           type: state.orderType,
           paymentMethod: state.paymentMethod,
+          source: state.editingOnlineOrderId ? 'online' : 'pos',
           platformTicket,
           items: state.cart,
           notes: document.getElementById('orderNotes').value.trim(),
@@ -2409,101 +2526,68 @@
           customer: customerData,
           driverId,
           driverName,
+          driverAccepted: !driverId,
+          settledInVault: state.orderType === 'takeaway',
           status: state.orderType === 'takeaway' ? 'completed' : (driverId ? 'out_for_delivery' : 'preparing'),
-          updatedAt: Date.now()
+          createdAt: Date.now()
         };
-        state.orders[state.editingOrderId] = updatedOrder;
-        recordOrderInMonthLedger({ id: state.editingOrderId, ...updatedOrder });
-        persistLocalSnapshot();
-        try {
-          await update(ref(db, `orders/${state.editingOrderId}`), updatedOrder);
-        } catch (e) {
-          enqueueFirebaseOp({ kind: 'update', path: `orders/${state.editingOrderId}`, data: updatedOrder });
+
+        const localTempId = `local_${clientOrderId}`;
+        state.orders[localTempId] = orderObj;
+        state.orderCounter = nextCounterVal;
+        document.getElementById('nextOrderBadge').textContent = `#${nextCounterVal}`;
+        if (orderObj.source === 'online') {
+          archivePhoneOrderForComputer({ id: localTempId, ...orderObj });
         }
-        await triggerSeparatedPrint({ id: state.editingOrderId, ...updatedOrder });
+        recordOrderInMonthLedger({ id: localTempId, ...orderObj });
+        persistLocalSnapshot();
+
+        let orderToPrint = { id: localTempId, ...orderObj };
+        const pendingOnlineToRemove = state.editingOnlineOrderId;
+
+        try {
+          if (!navigator.onLine) {
+            throw new Error('offline');
+          }
+          const counterRef = ref(db, 'meta/dailyCounter');
+          let realAssignedNum = assignedNum;
+          await runTransaction(counterRef, (curr) => {
+            const currentRemote = Number(curr || 0);
+            realAssignedNum = currentRemote > assignedNum ? currentRemote : assignedNum;
+            return realAssignedNum + 1;
+          });
+          const finalOrderObj = { ...orderObj, orderNumber: realAssignedNum };
+          const newOrderRef = await push(ref(db, 'orders'), finalOrderObj);
+          delete state.orders[localTempId];
+          state.orders[newOrderRef.key] = finalOrderObj;
+          state.orderCounter = realAssignedNum + 1;
+          document.getElementById('nextOrderBadge').textContent = `#${state.orderCounter}`;
+          recordOrderInMonthLedger({ id: newOrderRef.key, ...finalOrderObj });
+          if (pendingOnlineToRemove) {
+            await remove(ref(db, `orders/${pendingOnlineToRemove}`));
+          }
+          persistLocalSnapshot();
+          orderToPrint = { id: newOrderRef.key, ...finalOrderObj };
+        } catch (e) {
+          enqueueFirebaseOp({ kind: 'create_order', tempId: localTempId, data: orderObj });
+          if (pendingOnlineToRemove) {
+            enqueueFirebaseOp({ kind: 'remove', path: `orders/${pendingOnlineToRemove}` });
+          }
+        }
+
         cancelEditingMode();
         if (state.orderType === 'delivery') {
           ['custPhone1','custPhone2','custName','custAddress','custFloor','custApt','custLandmark'].forEach(id => document.getElementById(id).value = '');
           document.getElementById('custZone').value = '';
           document.getElementById('custDriver').value = '';
         }
-        showToastModal(`تم حفظ التعديلات على الأوردر #${updatedOrder.orderNumber} وإعادة الطباعة`, '✅');
-        return;
+        await triggerSeparatedPrint(orderToPrint);
+        refreshAllViews(false);
+        showToastModal(`تم حفظ وطباعة الأوردر #${orderToPrint.orderNumber} بنجاح`, '✅');
+      } finally {
+        isSubmittingPosOrder = false;
+        if (submitBtn) submitBtn.disabled = false;
       }
-
-      const assignedNum = Number(state.orderCounter || 1);
-      const nextCounterVal = assignedNum + 1;
-
-      const orderObj = {
-        orderNumber: assignedNum,
-        date: todayStr(),
-        type: state.orderType,
-        paymentMethod: state.paymentMethod,
-        source: state.editingOnlineOrderId ? 'online' : 'pos',
-        platformTicket,
-        items: state.cart,
-        notes: document.getElementById('orderNotes').value.trim(),
-        subTotal,
-        deliveryFee,
-        total: subTotal + deliveryFee,
-        customer: customerData,
-        driverId,
-        driverName,
-        driverAccepted: !driverId,
-        settledInVault: state.orderType === 'takeaway',
-        status: state.orderType === 'takeaway' ? 'completed' : (driverId ? 'out_for_delivery' : 'preparing'),
-        createdAt: Date.now()
-      };
-
-      const localTempId = `local_${Date.now()}`;
-      state.orders[localTempId] = orderObj;
-      state.orderCounter = nextCounterVal;
-      document.getElementById('nextOrderBadge').textContent = `#${nextCounterVal}`;
-      if (orderObj.source === 'online') {
-        archivePhoneOrderForComputer({ id: localTempId, ...orderObj });
-      }
-      recordOrderInMonthLedger({ id: localTempId, ...orderObj });
-      persistLocalSnapshot();
-      renderOrdersPage();
-      renderReports();
-
-      try {
-        if (!navigator.onLine) {
-          throw new Error('offline');
-        }
-        const counterRef = ref(db, 'meta/dailyCounter');
-        let realAssignedNum = assignedNum;
-        await runTransaction(counterRef, (curr) => {
-          realAssignedNum = curr || assignedNum;
-          return realAssignedNum + 1;
-        });
-        const finalOrderObj = { ...orderObj, orderNumber: realAssignedNum };
-        state.orderCounter = realAssignedNum + 1;
-        document.getElementById('nextOrderBadge').textContent = `#${state.orderCounter}`;
-        const newOrderRef = await push(ref(db, 'orders'), finalOrderObj);
-        delete state.orders[localTempId];
-        state.orders[newOrderRef.key] = finalOrderObj;
-        recordOrderInMonthLedger({ id: newOrderRef.key, ...finalOrderObj });
-        if (state.editingOnlineOrderId) {
-          await remove(ref(db, `orders/${state.editingOnlineOrderId}`));
-        }
-        persistLocalSnapshot();
-        await triggerSeparatedPrint({ id: newOrderRef.key, ...finalOrderObj });
-      } catch (e) {
-        enqueueFirebaseOp({ kind: 'create_order', tempId: localTempId, data: orderObj });
-        if (state.editingOnlineOrderId) {
-          enqueueFirebaseOp({ kind: 'remove', path: `orders/${state.editingOnlineOrderId}` });
-        }
-        await triggerSeparatedPrint({ id: localTempId, ...orderObj });
-      }
-
-      cancelEditingMode();
-      if (state.orderType === 'delivery') {
-        ['custPhone1','custPhone2','custName','custAddress','custFloor','custApt','custLandmark'].forEach(id => document.getElementById(id).value = '');
-        document.getElementById('custZone').value = '';
-        document.getElementById('custDriver').value = '';
-      }
-      showToastModal(`تم حفظ وطباعة الأوردر #${assignedNum} بنجاح`, '✅');
     };
 
     window.setOrdersFilter = (flt) => {
@@ -2517,11 +2601,30 @@
       renderOrdersPage();
     };
 
+    function getDeduplicatedTodayOrders() {
+      const seen = new Map();
+      Object.entries(state.orders).forEach(([id, o]) => {
+        if (!o || o.status === 'pending_online' || o.status === 'rejected') return;
+        const key = o.clientOrderId || (o.orderNumber ? `num_${normalizeDateStr(o.date || o.createdAt)}_${o.orderNumber}` : id);
+        const existing = seen.get(key);
+        if (!existing) {
+          seen.set(key, [id, o]);
+        } else {
+          const [prevId, prevOrder] = existing;
+          if (String(prevId).startsWith('local_') && !String(id).startsWith('local_')) {
+            seen.set(key, [id, o]);
+          } else if ((o.updatedAt || o.createdAt || 0) > (prevOrder.updatedAt || prevOrder.createdAt || 0)) {
+            seen.set(key, [id, o]);
+          }
+        }
+      });
+      return Array.from(seen.values());
+    }
+
     function renderOrdersPage() {
       const grid = document.getElementById('ordersPageGrid');
       if (!grid) return;
-      const list = Object.entries(state.orders)
-        .filter(([_, o]) => o && o.status !== 'pending_online' && o.status !== 'rejected')
+      const list = getDeduplicatedTodayOrders()
         .filter(([_, o]) => state.ordersFilter === 'all' || o.type === state.ordersFilter)
         .reverse();
 
@@ -2610,58 +2713,68 @@
     }
 
     window.acceptOnlineOrder = async (orderId) => {
+      if (processingOnlineOrderIds.has(orderId)) return;
       const order = state.orders[orderId];
-      if (!order) return;
+      if (!order || order.status !== 'pending_online') return;
 
-      const assignedNum = Number(state.orderCounter || 1);
-      state.orderCounter = assignedNum + 1;
-      document.getElementById('nextOrderBadge').textContent = `#${state.orderCounter}`;
-
-      const updatedData = {
-        orderNumber: assignedNum,
-        date: todayStr(),
-        paymentMethod: order.paymentMethod || 'cash',
-        source: 'online',
-        status: 'preparing',
-        settledInVault: false,
-        acceptedAt: Date.now()
-      };
-      const fullOrder = { id: orderId, ...order, ...updatedData };
-      state.orders[orderId] = fullOrder;
-      archivePhoneOrderForComputer(fullOrder);
-      recordOrderInMonthLedger(fullOrder);
-      persistLocalSnapshot();
-
+      processingOnlineOrderIds.add(orderId);
       try {
-        const counterRef = ref(db, 'meta/dailyCounter');
-        let realNum = assignedNum;
-        await runTransaction(counterRef, (curr) => {
-          realNum = curr || assignedNum;
-          return realNum + 1;
-        });
-        const finalUpdated = { ...updatedData, orderNumber: realNum };
-        await update(ref(db, `orders/${orderId}`), finalUpdated);
-        state.orders[orderId] = { ...fullOrder, ...finalUpdated };
-        state.orderCounter = realNum + 1;
+        const assignedNum = Number(state.orderCounter || 1);
+        const updatedData = {
+          orderNumber: assignedNum,
+          date: todayStr(),
+          paymentMethod: order.paymentMethod || 'cash',
+          source: 'online',
+          status: 'preparing',
+          settledInVault: false,
+          acceptedAt: Date.now()
+        };
+        const fullOrder = { id: orderId, ...order, ...updatedData };
+        state.orders[orderId] = fullOrder;
+        state.orderCounter = assignedNum + 1;
         document.getElementById('nextOrderBadge').textContent = `#${state.orderCounter}`;
-      } catch (e) {
-        enqueueFirebaseOp({ kind: 'update', path: `orders/${orderId}`, data: updatedData });
-      }
+        archivePhoneOrderForComputer(fullOrder);
+        recordOrderInMonthLedger(fullOrder);
+        persistLocalSnapshot();
 
-      if (order.customer?.phone1) {
-        const phone1 = order.customer.phone1;
-        const existing = Object.entries(state.customers).find(([k, c]) => k === phone1 || c.phone1 === phone1 || c.phone === phone1);
-        const custObj = { ...order.customer, ordersCount: existing ? (existing[1].ordersCount || 0) + 1 : 1, blocked: existing ? !!existing[1].blocked : false };
+        let finalOrderToPrint = fullOrder;
         try {
-          await set(ref(db, `customers/${existing ? existing[0] : phone1}`), custObj);
+          const counterRef = ref(db, 'meta/dailyCounter');
+          let realNum = assignedNum;
+          await runTransaction(counterRef, (curr) => {
+            const currentRemote = Number(curr || 0);
+            realNum = currentRemote > assignedNum ? currentRemote : assignedNum;
+            return realNum + 1;
+          });
+          const finalUpdated = { ...updatedData, orderNumber: realNum };
+          await update(ref(db, `orders/${orderId}`), finalUpdated);
+          finalOrderToPrint = { ...fullOrder, ...finalUpdated };
+          state.orders[orderId] = finalOrderToPrint;
+          state.orderCounter = realNum + 1;
+          document.getElementById('nextOrderBadge').textContent = `#${state.orderCounter}`;
+          recordOrderInMonthLedger(finalOrderToPrint);
         } catch (e) {
-          enqueueFirebaseOp({ kind: 'set', path: `customers/${existing ? existing[0] : phone1}`, data: custObj });
+          enqueueFirebaseOp({ kind: 'update', path: `orders/${orderId}`, data: updatedData });
         }
-      }
 
-      persistLocalSnapshot();
-      await triggerSeparatedPrint(state.orders[orderId]);
-      showToastModal(`تم قبول الطلب الأونلاين برقم #${state.orders[orderId].orderNumber} وطباعته`, '✅');
+        if (order.customer?.phone1) {
+          const phone1 = order.customer.phone1;
+          const existing = Object.entries(state.customers).find(([k, c]) => k === phone1 || c.phone1 === phone1 || c.phone === phone1);
+          const custObj = { ...order.customer, ordersCount: existing ? (existing[1].ordersCount || 0) + 1 : 1, blocked: existing ? !!existing[1].blocked : false };
+          try {
+            await set(ref(db, `customers/${existing ? existing[0] : phone1}`), custObj);
+          } catch (e) {
+            enqueueFirebaseOp({ kind: 'set', path: `customers/${existing ? existing[0] : phone1}`, data: custObj });
+          }
+        }
+
+        persistLocalSnapshot();
+        await triggerSeparatedPrint(finalOrderToPrint);
+        refreshAllViews(false);
+        showToastModal(`تم قبول الطلب الأونلاين برقم #${finalOrderToPrint.orderNumber} وطباعته`, '✅');
+      } finally {
+        processingOnlineOrderIds.delete(orderId);
+      }
     };
 
     window.rejectOnlineOrder = async (orderId) => {
@@ -2737,7 +2850,7 @@
         enqueueFirebaseOp({ kind: 'update', path: `orders/${orderId}`, data: payload });
       }
       if (state.orders[orderId]) {
-        const cashierPrinter = (localStorage.getItem('cashierPrinter') || '').trim();
+        const cashierPrinter = getEffectivePrinter('cashier');
         const cashierHtml = buildCashierInvoiceHTML({ id: orderId, ...state.orders[orderId] });
         await printSingleTicket(cashierHtml, cashierPrinter);
       }
@@ -2772,7 +2885,7 @@
       const vaultEl = document.getElementById('vaultConfirmedCashDisplay');
       if (!listEl || !detailEl) return;
 
-      const validOrders = Object.entries(state.orders).filter(([_, o]) => o && o.status !== 'pending_online' && o.status !== 'rejected' && o.status !== 'cancelled');
+      const validOrders = getDeduplicatedTodayOrders().filter(([_, o]) => o && o.status !== 'cancelled');
 
       const vaultTotal = validOrders
         .filter(([_, o]) => o.type === 'takeaway' || o.settledInVault === true)
@@ -3356,7 +3469,7 @@
     };
 
     function buildGroupedCategorySales() {
-      const validOrders = Object.values(state.orders).filter(o => o && o.status !== 'pending_online' && o.status !== 'rejected' && o.status !== 'cancelled');
+      const validOrders = getDeduplicatedTodayOrders().filter(([_, o]) => o && o.status !== 'cancelled').map(([_, o]) => o);
       const grouped = {};
 
       const itemById = Object.entries(state.items || {});
@@ -3411,7 +3524,7 @@
     }
 
     function renderReports() {
-      const validOrders = Object.entries(state.orders).filter(([_, o]) => o && o.status !== 'pending_online' && o.status !== 'rejected' && o.status !== 'cancelled');
+      const validOrders = getDeduplicatedTodayOrders().filter(([_, o]) => o && o.status !== 'cancelled');
       let totalSales = 0, cashSales = 0, visaSales = 0, visaCount = 0, takeawaySales = 0, deliverySales = 0;
       const driverTotals = {};
 
@@ -3453,18 +3566,23 @@
       catBox.innerHTML = catNames.length ? catNames.map(catName => {
         const g = grouped[catName];
         const rows = Object.entries(g.items).map(([iName, info]) => `
-          <div class="flex justify-between items-center py-1 border-b border-slate-100 text-xs font-bold">
-            <span>${iName} <b class="text-blue-700">(×${info.qty})</b></span>
-            <span class="text-slate-800">${info.revenue} ج.م</span>
+          <div class="flex justify-between items-center py-1 border-b border-slate-200 text-xs font-bold text-black">
+            <span>${iName} <b class="text-black">(×${info.qty})</b></span>
+            <span class="text-black">${info.revenue} ج.م</span>
           </div>
         `).join('');
         return `
-          <div class="border border-slate-200 rounded-2xl p-3.5 bg-slate-50/60 space-y-2">
-            <div class="flex justify-between items-center border-b border-slate-300 pb-1.5">
-              <span class="font-black text-sm text-red-700">📂 ${catName}</span>
-              <span class="text-xs font-black text-emerald-700">${g.catTotalRevenue} ج.م</span>
+          <div class="border border-slate-300 rounded-2xl p-3.5 bg-slate-50/60 space-y-2 flex flex-col justify-between text-black">
+            <div>
+              <div class="border-b border-black pb-1.5 mb-1">
+                <span class="font-black text-sm text-black">📂 ${catName}</span>
+              </div>
+              <div>${rows}</div>
             </div>
-            <div>${rows}</div>
+            <div class="flex justify-between items-center border-t border-black pt-2 text-xs font-black text-black">
+              <span>إجمالي ${catName} (${g.catTotalQty}):</span>
+              <span>${g.catTotalRevenue} ج.م</span>
+            </div>
           </div>
         `;
       }).join('') : '<div class="col-span-full text-xs text-slate-400 font-bold">لا توجد مبيعات أصناف اليوم بعد</div>';
@@ -3500,15 +3618,85 @@
     window.setDayFilterToday = () => {
       const dtInp = document.getElementById('monthFilterDate');
       if (dtInp) dtInp.value = todayStr();
+      const sel = document.getElementById('monthAvailableDaysSelect');
+      if (sel) sel.value = '';
       renderMonthSales();
     };
+
+    window.pickDayFromMonthSelect = (dVal) => {
+      if (!dVal) return;
+      const dtInp = document.getElementById('monthFilterDate');
+      if (dtInp) dtInp.value = dVal;
+      renderMonthSales();
+    };
+
+    function getDeduplicatedMonthOrdersForDate(selectedDate) {
+      const normSelected = normalizeDateStr(selectedDate);
+      const seen = new Map();
+
+      (state.monthLedger || []).forEach(item => {
+        if (!item) return;
+        const raw = item.rawOrder || item;
+        if (raw.status === 'pending_online' || raw.status === 'rejected' || raw.status === 'cancelled') return;
+        const dStr = normalizeDateStr(item.date || raw.date || raw.createdAt);
+        if (dStr !== normSelected) return;
+        const key = raw.clientOrderId || (raw.orderNumber ? `num_${dStr}_${raw.orderNumber}` : (item.id || `${dStr}_${Math.random()}`));
+        seen.set(key, {
+          id: item.id || raw.id || key,
+          orderNumber: raw.orderNumber || item.orderNumber,
+          date: dStr,
+          type: raw.type || item.type || 'takeaway',
+          paymentMethod: raw.paymentMethod || item.paymentMethod || 'cash',
+          customerName: raw.customer?.name || item.customerName || 'عميل نقدي/تيك أواي',
+          total: Number(raw.total ?? item.total ?? 0),
+          rawOrder: { ...raw, date: dStr }
+        });
+      });
+
+      getDeduplicatedTodayOrders().forEach(([id, o]) => {
+        if (!o || o.status === 'cancelled') return;
+        const dStr = normalizeDateStr(o.date || o.createdAt);
+        if (dStr !== normSelected) return;
+        const key = o.clientOrderId || (o.orderNumber ? `num_${dStr}_${o.orderNumber}` : id);
+        seen.set(key, {
+          id,
+          orderNumber: o.orderNumber,
+          date: dStr,
+          type: o.type || 'takeaway',
+          paymentMethod: o.paymentMethod || 'cash',
+          customerName: o.customer?.name || 'عميل نقدي/تيك أواي',
+          total: Number(o.total || 0),
+          rawOrder: { ...o, id, date: dStr }
+        });
+      });
+
+      return Array.from(seen.values());
+    }
 
     function renderMonthSales() {
       const tbody = document.getElementById('monthOrdersTableBody');
       if (!tbody) return;
-      const selectedDate = document.getElementById('monthFilterDate')?.value || todayStr();
+      const dtInp = document.getElementById('monthFilterDate');
+      const selectedDate = normalizeDateStr(dtInp?.value || todayStr());
+      if (dtInp && dtInp.value !== selectedDate) dtInp.value = selectedDate;
 
-      const list = (state.monthLedger || []).filter(item => item && item.date === selectedDate);
+      const daySet = new Set([todayStr()]);
+      (state.monthLedger || []).forEach(x => {
+        if (x && (x.date || x.rawOrder?.date || x.rawOrder?.createdAt)) {
+          daySet.add(normalizeDateStr(x.date || x.rawOrder?.date || x.rawOrder?.createdAt));
+        }
+      });
+      getDeduplicatedTodayOrders().forEach(([_, o]) => {
+        if (o) daySet.add(normalizeDateStr(o.date || o.createdAt));
+      });
+      const sortedDays = Array.from(daySet).sort().reverse();
+      const daySel = document.getElementById('monthAvailableDaysSelect');
+      if (daySel) {
+        daySel.innerHTML = '<option value="">-- اختر من الأيام المسجلة --</option>' +
+          sortedDays.map(d => `<option value="${d}" ${d === selectedDate ? 'selected' : ''}>${d} (${formatShiftDateLabel(d)})</option>`).join('');
+      }
+
+      const list = getDeduplicatedMonthOrdersForDate(selectedDate);
 
       let mTotal = 0, mCash = 0, mVisa = 0;
       list.forEach(item => {
@@ -3523,6 +3711,8 @@
       document.getElementById('monthVisaSales').textContent = `${mVisa} ج.م`;
       document.getElementById('monthOrdersCount').textContent = list.length;
 
+      window.__currentMonthDayOrders = list;
+
       tbody.innerHTML = list.map((item, idx) => `
         <tr>
           <td class="p-2 text-xs">${item.date || '-'}</td>
@@ -3535,12 +3725,11 @@
             <button onclick="printMonthLedgerItem(${idx})" class="bg-slate-800 text-white px-2.5 py-1 rounded-lg text-xs">🖨️ طباعة</button>
           </td>
         </tr>
-      `).join('') || '<tr><td colspan="7" class="p-6 text-center text-slate-400">لا توجد فواتير مسجلة في هذا اليوم</td></tr>';
+      `).join('') || `<tr><td colspan="7" class="p-6 text-center text-slate-400">لا توجد فواتير مسجلة في يوم ${selectedDate}</td></tr>`;
     }
 
     window.printMonthLedgerItem = (idx) => {
-      const selectedDate = document.getElementById('monthFilterDate')?.value || todayStr();
-      const list = (state.monthLedger || []).filter(item => item && item.date === selectedDate);
+      const list = window.__currentMonthDayOrders || [];
       if (list[idx]?.rawOrder) {
         triggerSeparatedPrint(list[idx].rawOrder);
       }
@@ -3549,8 +3738,8 @@
     window.reprintOrderById = async (id) => {
       if (!state.orders[id]) return;
       const order = { id, ...state.orders[id] };
-      const kitchenPrinter = (localStorage.getItem('kitchenPrinter') || '').trim();
-      const cashierPrinter = (localStorage.getItem('cashierPrinter') || '').trim();
+      const kitchenPrinter = getEffectivePrinter('kitchen');
+      const cashierPrinter = getEffectivePrinter('cashier');
       await printSingleTicket(buildKitchenTicketHTML(order), kitchenPrinter);
       await printSingleTicket(buildCashierInvoiceHTML(order), cashierPrinter);
     };
@@ -3558,7 +3747,7 @@
     window.reprintKitchenOnlyById = async (id) => {
       const order = state.orders[id];
       if (!order) return;
-      const kitchenPrinter = localStorage.getItem('kitchenPrinter');
+      const kitchenPrinter = getEffectivePrinter('kitchen');
       const kitchenHtml = buildKitchenTicketHTML({ id, ...order });
       await printSingleTicket(kitchenHtml, kitchenPrinter);
       showToastModal(`تمت إعادة طباعة بون التحضير للأوردر #${order.orderNumber}`, '👨‍🍳');
@@ -3567,14 +3756,14 @@
     window.reprintInvoiceOnlyById = async (id) => {
       const order = state.orders[id];
       if (!order) return;
-      const cashierPrinter = localStorage.getItem('cashierPrinter');
+      const cashierPrinter = getEffectivePrinter('cashier');
       const invoiceHtml = buildCashierInvoiceHTML({ id, ...order });
       await printSingleTicket(invoiceHtml, cashierPrinter);
       showToastModal(`تمت إعادة طباعة الفاتورة للأوردر #${order.orderNumber}`, '🧾');
     };
 
     function getShiftCashAndVisaTotals() {
-      const validOrders = Object.values(state.orders).filter(o => o && o.status !== 'pending_online' && o.status !== 'rejected' && o.status !== 'cancelled');
+      const validOrders = getDeduplicatedTodayOrders().filter(([_, o]) => o && o.status !== 'cancelled').map(([_, o]) => o);
       let totalSales = 0, cashSales = 0, visaSales = 0;
       validOrders.forEach(o => {
         const t = Number(o.total || 0);
@@ -3638,7 +3827,7 @@
 
       Object.entries(state.orders).forEach(([id, o]) => {
         if (o && o.status !== 'pending_online' && o.status !== 'rejected' && o.status !== 'cancelled') {
-          recordOrderInMonthLedger({ id, ...o, date: closedShiftDate });
+          recordOrderInMonthLedger({ id, ...o, date: closedShiftDate }, true);
         }
       });
 
@@ -3676,27 +3865,28 @@
       }
 
       const closingReceiptHtml = `
-        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:6px; border:3px solid #000; font-weight:900; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:6px; margin-bottom:8px;">
-            <div style="font-size:21px;">مطعم الركن الشامي</div>
-            <div style="font-size:17px; margin-top:3px;">تقرير تقفيل اليومية</div>
-            <div style="font-size:12px; font-weight:700; margin-top:2px;">${closedAtText}</div>
+        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; border:2px solid #000; font-weight:900; box-sizing:border-box;">
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:5px;">
+            <div style="font-size:15px;">مطعم الركن الشامي</div>
+            <div style="font-size:12.5px; margin-top:2px;">تقرير تقفيل اليومية</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:2px;">${closedAtText}</div>
           </div>
-          <div style="font-size:15px; line-height:1.8;">
+          <div style="font-size:11px; line-height:1.55;">
             <div style="display:flex; justify-content:space-between;"><span>عدد الأوردرات:</span><span>${validOrders.length}</span></div>
             <div style="display:flex; justify-content:space-between;"><span>مبيعات الفيزا:</span><span>${visaSales} ج.م</span></div>
             <div style="display:flex; justify-content:space-between;"><span>النقدي المتوقع:</span><span>${cashSales} ج.م</span></div>
             <div style="display:flex; justify-content:space-between;"><span>النقدي الفعلي:</span><span>${actualCash} ج.م</span></div>
           </div>
-          <div style="margin-top:8px; padding:8px; border:2px solid #000; text-align:center; font-size:18px;">
+          <div style="margin-top:5px; padding:5px; border:2px solid #000; text-align:center; font-size:12.5px;">
             ${diff < 0 ? `عجز نقدي: ${varianceAbs} ج.م` : (diff > 0 ? `زيادة نقدية: ${varianceAbs} ج.م` : `الدرج مطابق (0 ج.م)`)}
           </div>
-          <div style="text-align:center; font-size:13px; margin-top:8px;">تم تصفير العداد ليبدأ من #1 وفتح اليوم (${nextShiftDate})</div>
+          <div style="text-align:center; font-size:10px; margin-top:5px;">تم تصفير العداد ليبدأ من #1 وفتح اليوم (${nextShiftDate})</div>
           ${getStorePhonesFooterHTML()}
         </div>
       `;
 
-      await printSingleTicket(closingReceiptHtml, localStorage.getItem('cashierPrinter'));
+      await printSingleTicket(closingReceiptHtml, getEffectivePrinter('cashier'));
+      refreshAllViews(true);
       showToastModal(`تم تقفيل اليومية (${varianceStatus}: ${varianceAbs} ج.م) وفتح اليوم (${nextShiftDate})`, '🔒');
     };
 
@@ -3884,14 +4074,21 @@
 
     const WINDOWS_PRINTERS_CACHE_KEY = "rukn_windows_printers_list_v1";
 
+    function getEffectivePrinter(role) {
+      if (role === 'kitchen') {
+        return (localStorage.getItem('kitchenPrinter') || DEFAULT_KITCHEN_PRINTER).trim();
+      }
+      return (localStorage.getItem('cashierPrinter') || DEFAULT_CASHIER_PRINTER).trim();
+    }
+
     function populatePrinterDropdowns(printersList = []) {
-      const savedCashier = localStorage.getItem('cashierPrinter') || '';
-      const savedKitchen = localStorage.getItem('kitchenPrinter') || '';
+      const savedCashier = getEffectivePrinter('cashier');
+      const savedKitchen = getEffectivePrinter('kitchen');
       const cSel = document.getElementById('cashierPrinterSelect');
       const kSel = document.getElementById('kitchenPrinterSelect');
       if (!cSel || !kSel) return;
 
-      const uniqueNames = Array.from(new Set([...(printersList || []), savedCashier, savedKitchen].filter(Boolean)));
+      const uniqueNames = Array.from(new Set([...(printersList || []), DEFAULT_CASHIER_PRINTER, DEFAULT_KITCHEN_PRINTER, savedCashier, savedKitchen].filter(Boolean)));
       cSel.innerHTML = '<option value="">-- اختر طابعة الكاشير من الويندوز --</option>' +
         uniqueNames.map(p => `<option value="${p.replace(/"/g, '&quot;')}">${p}</option>`).join('');
       kSel.innerHTML = '<option value="">-- اختر طابعة المطبخ من الويندوز --</option>' +
@@ -3911,21 +4108,20 @@
       }
     };
 
-    document.getElementById('cashierPrinterInput').value = localStorage.getItem('cashierPrinter') || '';
-    document.getElementById('kitchenPrinterInput').value = localStorage.getItem('kitchenPrinter') || '';
+    document.getElementById('cashierPrinterInput').value = getEffectivePrinter('cashier');
+    document.getElementById('kitchenPrinterInput').value = getEffectivePrinter('kitchen');
     document.getElementById('storePhone1Input').value = state.storePhones.phone1 || '';
     document.getElementById('storePhone2Input').value = state.storePhones.phone2 || '';
     populatePrinterDropdowns(JSON.parse(localStorage.getItem(WINDOWS_PRINTERS_CACHE_KEY) || '[]'));
 
     window.savePrinterSettings = async () => {
-      const cVal = (document.getElementById('cashierPrinterInput').value || document.getElementById('cashierPrinterSelect').value || '').trim();
-      const kVal = (document.getElementById('kitchenPrinterInput').value || document.getElementById('kitchenPrinterSelect').value || '').trim();
-      localStorage.setItem('cashierPrinter', cVal);
-      localStorage.setItem('kitchenPrinter', kVal);
-      populatePrinterDropdowns(JSON.parse(localStorage.getItem(WINDOWS_PRINTERS_CACHE_KEY) || '[]'));
-
+      const cVal = (document.getElementById('cashierPrinterInput').value || document.getElementById('cashierPrinterSelect').value || DEFAULT_CASHIER_PRINTER).trim();
+      const kVal = (document.getElementById('kitchenPrinterInput').value || document.getElementById('kitchenPrinterSelect').value || DEFAULT_KITCHEN_PRINTER).trim();
       const phone1 = document.getElementById('storePhone1Input').value.trim();
       const phone2 = document.getElementById('storePhone2Input').value.trim();
+
+      localStorage.setItem('cashierPrinter', cVal);
+      localStorage.setItem('kitchenPrinter', kVal);
       state.storePhones = { phone1, phone2 };
       persistLocalSnapshot();
       try {
@@ -3933,88 +4129,107 @@
       } catch (e) {
         enqueueFirebaseOp({ kind: 'set', path: 'storePhones', data: state.storePhones });
       }
-      showToastModal('تم حفظ طابعات المطبخ والكاشير وأرقام تليفون المحل بنجاح!', '🖨️');
+      showToastModal(`تم حفظ الطابعات (كاشير: ${cVal} | مطبخ: ${kVal}) وأرقام المحل`, '🖨️');
     };
 
     window.detectPrinters = async () => {
       const box = document.getElementById('detectedPrintersList');
-      let printers = [];
-      if (window.desktopBridge && typeof window.desktopBridge.getPrinters === 'function') {
-        printers = await window.desktopBridge.getPrinters();
-      } else if (window.electronAPI && typeof window.electronAPI.getPrinters === 'function') {
-        printers = await window.electronAPI.getPrinters();
-      } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage({ type: 'GET_PRINTERS' });
-        showToastModal('تم طلب قائمة طابعات الويندوز من برنامج الديسكتوب', '🖨️');
-        return;
-      }
+      box.classList.remove('hidden');
+      let foundNames = [];
 
-      if (printers && printers.length > 0) {
-        const names = printers.map(p => typeof p === 'string' ? p : (p.displayName || p.name)).filter(Boolean);
-        localStorage.setItem(WINDOWS_PRINTERS_CACHE_KEY, JSON.stringify(names));
-        populatePrinterDropdowns(names);
-        box.classList.remove('hidden');
-        box.innerHTML = '<b>الطابعات المسجلة على الويندوز:</b><br>' + names.join(' | ');
-        showToastModal(`تم جلب (${names.length}) طابعة من الويندوز — اختر طابعة المطبخ والكاشير`, '🖨️');
+      try {
+        if (window.desktopBridge && typeof window.desktopBridge.getPrinters === 'function') {
+          const res = await window.desktopBridge.getPrinters();
+          if (Array.isArray(res)) {
+            foundNames = res.map(p => typeof p === 'string' ? p : (p.name || p.Name || '')).filter(Boolean);
+          }
+        } else if (window.electronAPI && typeof window.electronAPI.getPrinters === 'function') {
+          const res = await window.electronAPI.getPrinters();
+          if (Array.isArray(res)) {
+            foundNames = res.map(p => typeof p === 'string' ? p : (p.name || p.Name || '')).filter(Boolean);
+          }
+        } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+          window.chrome.webview.postMessage(JSON.stringify({ action: 'getPrinters' }));
+        }
+      } catch (e) {}
+
+      if (foundNames.length > 0) {
+        localStorage.setItem(WINDOWS_PRINTERS_CACHE_KEY, JSON.stringify(foundNames));
+        populatePrinterDropdowns(foundNames);
+        box.innerHTML = `✅ تم جلب طابعات الويندوز (${foundNames.length}):<br>${foundNames.map(n => `• <b>${n}</b>`).join('<br>')}`;
       } else {
-        box.classList.remove('hidden');
-        box.innerHTML = '<b>تنبيه:</b> في المتصفح العادي لا يُسمح بقراءة طابعات الويندوز مباشرة لأسباب أمان المتصفح. عند تحويل الملف لبرنامج EXE (باستخدام Electron / WebView2 مع ملف التشغيل المرفق) ستظهر جميع طابعات الويندوز هنا تلقائياً، ويمكنك أيضاً كتابة اسم الطابعة يدوياً الآن.';
+        populatePrinterDropdowns(JSON.parse(localStorage.getItem(WINDOWS_PRINTERS_CACHE_KEY) || '[]'));
+        box.innerHTML = `
+          ✅ الطابعات الافتراضية المفعلة:<br>
+          • طابعة التحضير (المطبخ): <b>${getEffectivePrinter('kitchen')}</b><br>
+          • طابعة الفواتير (الكاشير): <b>${getEffectivePrinter('cashier')}</b><br>
+          <span class="text-slate-500">يمكنك اختيار أي طابعة من القائمة أو كتابة اسمها ثم حفظ.</span>
+        `;
       }
     };
 
     window.addEventListener('message', (ev) => {
-      const data = ev.data;
-      if (data && data.type === 'WINDOWS_PRINTERS' && Array.isArray(data.printers)) {
-        const names = data.printers.map(p => typeof p === 'string' ? p : (p.displayName || p.name)).filter(Boolean);
-        localStorage.setItem(WINDOWS_PRINTERS_CACHE_KEY, JSON.stringify(names));
-        populatePrinterDropdowns(names);
-        const box = document.getElementById('detectedPrintersList');
-        if (box) {
-          box.classList.remove('hidden');
-          box.innerHTML = '<b>الطابعات المسجلة على الويندوز:</b><br>' + names.join(' | ');
+      try {
+        const data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        if (data && data.type === 'windows_printers' && Array.isArray(data.printers)) {
+          const names = data.printers.map(p => typeof p === 'string' ? p : (p.name || p.Name || '')).filter(Boolean);
+          localStorage.setItem(WINDOWS_PRINTERS_CACHE_KEY, JSON.stringify(names));
+          populatePrinterDropdowns(names);
         }
-      }
+      } catch (e) {}
     });
 
     function buildKitchenTicketHTML(order) {
       const nowObj = new Date(order.createdAt || Date.now());
       const datePart = order.date || todayStr();
       const timePart = nowObj.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-      const typeLabel = order.type === 'delivery' ? 'دليفري' : 'تيك أواي';
+      const isDelivery = order.type === 'delivery';
+      const typeLabel = isDelivery ? 'دليفري' : 'تيك أواي';
 
       const rowsHtml = (order.items || []).map(i => `
         <tr style="border-bottom:1px dotted #000; font-family:'Tajawal',sans-serif;">
-          <td style="padding:7px 2px; font-size:17px; font-weight:900; line-height:1.35; font-family:'Tajawal',sans-serif;">
+          <td style="padding:4px 2px; font-size:12.5px; font-weight:900; line-height:1.3; font-family:'Tajawal',sans-serif;">
             <div>${i.name}</div>
-            ${i.notes ? `<div style="font-size:14px; font-weight:800; margin-top:2px;">* ${i.notes}</div>` : ''}
+            ${i.notes ? `<div style="font-size:11px; font-weight:800; margin-top:2px;">* ${i.notes}</div>` : ''}
           </td>
-          <td style="text-align:center; padding:7px 2px; font-size:19px; font-weight:900; width:56px; font-family:'Tajawal',sans-serif;">${i.qty}</td>
+          <td style="text-align:center; padding:4px 2px; font-size:14px; font-weight:900; width:46px; font-family:'Tajawal',sans-serif;">${i.qty}</td>
         </tr>
       `).join('');
 
+      const deliveryCustomerHtml = (isDelivery && order.customer) ? `
+        <div style="font-size:10.5px; font-weight:800; line-height:1.45; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
+          <div>العميل: ${order.customer.name || '-'}</div>
+          <div>الهاتف: ${order.customer.phone1 || '-'}${order.customer.phone2 ? ' / ' + order.customer.phone2 : ''}</div>
+          <div>العنوان: ${order.customer.zoneName ? order.customer.zoneName + ' - ' : ''}${order.customer.address || '-'}</div>
+          ${order.customer.landmark ? `<div>علامة مميزة: ${order.customer.landmark}</div>` : ''}
+          ${(order.customer.floor || order.customer.apt) ? `<div>الدور: ${order.customer.floor || '-'} | الشقة: ${order.customer.apt || '-'}</div>` : ''}
+        </div>
+      ` : '';
+
       return `
         <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:6px; margin-bottom:6px;">
-            <div style="font-size:21px; font-weight:900;">بون المطبخ</div>
-            <div style="display:flex; justify-content:space-between; font-size:15px; font-weight:900; margin-top:4px;">
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:4px;">
+            <div style="font-size:15px; font-weight:900;">بون المطبخ</div>
+            <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:900; margin-top:2px;">
               <span>رقم الاوردر: #${order.orderNumber}</span>
               <span>النوع: ${typeLabel}</span>
             </div>
-            ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:17px; font-weight:900; padding:3px; margin-top:5px;">شباك طلبات: ${order.platformTicket}</div>` : ''}
-            <div style="font-size:13px; font-weight:800; margin-top:3px;">
+            ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:12.5px; font-weight:900; padding:2px; margin-top:3px;">شباك طلبات: ${order.platformTicket}</div>` : ''}
+            <div style="font-size:10px; font-weight:800; margin-top:2px;">
               التاريخ: ${datePart} | الوقت: ${timePart}
             </div>
           </div>
+          ${deliveryCustomerHtml}
           <table style="width:100%; border-collapse:collapse; font-family:'Tajawal',sans-serif;">
             <thead>
-              <tr style="border-bottom:2px solid #000; font-size:16px; font-weight:900;">
-                <th style="text-align:right; padding:4px 2px;">الصنف</th>
-                <th style="text-align:center; padding:4px 2px;">العدد</th>
+              <tr style="border-bottom:2px solid #000; font-size:11.5px; font-weight:900;">
+                <th style="text-align:right; padding:2.5px 2px;">الصنف</th>
+                <th style="text-align:center; padding:2.5px 2px;">العدد</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
-          ${order.notes ? `<div style="margin-top:8px; padding:6px; border:2px solid #000; font-size:15px; font-weight:900;">ملاحظات: ${order.notes}</div>` : ''}
+          ${order.notes ? `<div style="margin-top:5px; padding:4px; border:2px solid #000; font-size:11.5px; font-weight:900;">ملاحظات: ${order.notes}</div>` : ''}
         </div>
       `;
     }
@@ -4027,35 +4242,35 @@
 
       const itemsRowsHtml = (order.items || []).map(i => `
         <tr style="border-bottom:1px dotted #999; font-family:'Tajawal',sans-serif;">
-          <td style="padding:5px 2px; font-size:14px; font-weight:800; font-family:'Tajawal',sans-serif;">
+          <td style="padding:3px 2px; font-size:10.5px; font-weight:800; font-family:'Tajawal',sans-serif;">
             <div>${i.name}</div>
-            ${i.notes ? `<div style="font-size:12px; font-weight:700;">ملاحظة: ${i.notes}</div>` : ''}
+            ${i.notes ? `<div style="font-size:9px; font-weight:700;">ملاحظة: ${i.notes}</div>` : ''}
           </td>
-          <td style="text-align:center; padding:5px 2px; font-size:14px; font-weight:900; font-family:'Tajawal',sans-serif;">${i.qty}</td>
-          <td style="text-align:left; padding:5px 2px; font-size:14px; font-weight:900; font-family:'Tajawal',sans-serif;">${i.qty * i.price}</td>
+          <td style="text-align:center; padding:3px 2px; font-size:10.5px; font-weight:900; font-family:'Tajawal',sans-serif;">${i.qty}</td>
+          <td style="text-align:left; padding:3px 2px; font-size:10.5px; font-weight:900; font-family:'Tajawal',sans-serif;">${i.qty * i.price}</td>
         </tr>
       `).join('');
 
       return `
         <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
-          <div style="text-align:center; margin-bottom:6px;">
-            <div style="font-size:21px; font-weight:900;">مطعم الركن الشامي</div>
-            <div style="font-size:13px; font-weight:700;">أشهي الماكولات السورية</div>
+          <div style="text-align:center; margin-bottom:4px;">
+            <div style="font-size:15px; font-weight:900;">مطعم الركن الشامي</div>
+            <div style="font-size:10px; font-weight:700;">أشهي الماكولات السورية</div>
           </div>
 
-          <div style="border:2px solid #000; text-align:center; font-size:18px; font-weight:900; padding:3px; margin-bottom:6px;">
+          <div style="border:2px solid #000; text-align:center; font-size:13.5px; font-weight:900; padding:2px; margin-bottom:4px;">
             اوردر #${order.orderNumber}
           </div>
 
-          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:16px; font-weight:900; padding:3px; margin-bottom:6px;">شباك طلبات: ${order.platformTicket}</div>` : ''}
+          ${order.platformTicket ? `<div style="border:2px solid #000; text-align:center; font-size:12.5px; font-weight:900; padding:2px; margin-bottom:4px;">شباك طلبات: ${order.platformTicket}</div>` : ''}
 
-          <div style="text-align:center; font-size:13px; font-weight:800; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+          <div style="text-align:center; font-size:10px; font-weight:800; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
             <div>طريقة الدفع: ${payText}</div>
-            <div style="font-size:12px; font-weight:700; margin-top:2px;">${dateText}</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:1px;">${dateText}</div>
           </div>
 
           ${(isDelivery && order.customer) ? `
-            <div style="font-size:13px; line-height:1.55; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+            <div style="font-size:10px; line-height:1.4; border-bottom:1px dashed #000; padding-bottom:4px; margin-bottom:4px;">
               <div>العميل: ${order.customer.name}</div>
               <div>الهاتف: ${order.customer.phone1}${order.customer.phone2 ? ' / ' + order.customer.phone2 : ''}</div>
               <div>العنوان: ${order.customer.zoneName ? order.customer.zoneName + ' - ' : ''}${order.customer.address}</div>
@@ -4067,85 +4282,99 @@
 
           <table style="width:100%; border-collapse:collapse; font-family:'Tajawal',sans-serif;">
             <thead>
-              <tr style="border-bottom:1px dashed #000; font-size:13px; font-weight:900;">
-                <th style="text-align:right; padding:4px 2px;">الصنف</th>
-                <th style="text-align:center; padding:4px 2px;">العدد</th>
-                <th style="text-align:left; padding:4px 2px;">السعر</th>
+              <tr style="border-bottom:1px dashed #000; font-size:10px; font-weight:900;">
+                <th style="text-align:right; padding:2.5px 2px;">الصنف</th>
+                <th style="text-align:center; padding:2.5px 2px;">العدد</th>
+                <th style="text-align:left; padding:2.5px 2px;">السعر</th>
               </tr>
             </thead>
             <tbody>${itemsRowsHtml}</tbody>
           </table>
 
-          <div style="margin-top:6px; border-top:1px dashed #000; padding-top:6px; font-size:14px; font-weight:900;">
-            <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+          <div style="margin-top:4px; border-top:1px dashed #000; padding-top:4px; font-size:11px; font-weight:900;">
+            <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
               <span>المجموع:</span>
               <span>${order.subTotal} ج.م</span>
             </div>
             ${isDelivery ? `
-              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+              <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
                 <span>التوصيل:</span>
                 <span>${order.deliveryFee} ج.م</span>
               </div>
             ` : ''}
-            <div style="display:flex; justify-content:space-between; font-size:17px; border-top:1px solid #000; padding-top:4px; margin-top:4px;">
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; border-top:1px solid #000; padding-top:3px; margin-top:2px;">
               <span>الإجمالي:</span>
               <span>${order.total} ج.م</span>
             </div>
           </div>
 
-          <div style="margin-top:10px; padding-top:8px; border-top:1px dashed #000; text-align:center;">
-            <img src="${qrUrl}" alt="QR Menu" style="width:108px; height:108px; margin:0 auto; display:block;" />
-            <div style="font-size:12px; font-weight:900; margin-top:4px;">امسح الكود لزيارة المنيو</div>
-            <div style="font-size:12px; font-weight:700; margin-top:3px;">شكراً لطلبكم من الركن الشامي</div>
+          <div style="margin-top:6px; padding-top:5px; border-top:1px dashed #000; text-align:center;">
+            <img src="${qrUrl}" alt="QR Menu" style="width:82px; height:82px; margin:0 auto; display:block;" />
+            <div style="font-size:9.5px; font-weight:900; margin-top:2px;">امسح الكود لزيارة المنيو</div>
+            <div style="font-size:9.5px; font-weight:700; margin-top:2px;">شكراً لطلبكم من الركن الشامي</div>
             ${getStorePhonesFooterHTML()}
           </div>
         </div>
       `;
     }
 
-    async function printSingleTicket(htmlContent, printerName) {
-      const targetPrinter = (printerName || '').trim();
-      if (window.desktopBridge && typeof window.desktopBridge.printHtml === 'function') {
-        try {
-          await window.desktopBridge.printHtml({ html: htmlContent, printerName: targetPrinter, silent: true, widthMm: 80 });
-          return;
-        } catch (err) {
-          console.error('DesktopBridge Print Error:', err);
-        }
-      }
-      if (window.electronAPI && typeof window.electronAPI.printHtml === 'function') {
-        try {
-          await window.electronAPI.printHtml({ html: htmlContent, printerName: targetPrinter, silent: true, widthMm: 80 });
-          return;
-        } catch (err) {
-          console.error('ElectronAPI Print Error:', err);
-        }
-      }
-
+    async function printSingleTicket(ticketHtml, targetPrinterName) {
       const printArea = document.getElementById('printArea');
-      printArea.innerHTML = htmlContent;
+      printArea.innerHTML = ticketHtml;
       printArea.classList.remove('hidden');
-      const imgs = Array.from(printArea.querySelectorAll('img'));
-      if (imgs.length > 0) {
-        await Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => { img.onload = res; img.onerror = res; })));
-      }
-      await new Promise(resolve => setTimeout(resolve, 120));
+
+      try {
+        if (window.desktopBridge && typeof window.desktopBridge.printHtml === 'function') {
+          await window.desktopBridge.printHtml({ html: ticketHtml, printerName: targetPrinterName || '' });
+          return;
+        }
+        if (window.electronAPI && typeof window.electronAPI.printHtml === 'function') {
+          await window.electronAPI.printHtml({ html: ticketHtml, printerName: targetPrinterName || '' });
+          return;
+        }
+        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+          window.chrome.webview.postMessage(JSON.stringify({
+            action: 'printHtml',
+            html: ticketHtml,
+            printerName: targetPrinterName || ''
+          }));
+        }
+      } catch (e) {}
+
+      await new Promise((resolve) => {
+        const imgs = Array.from(printArea.querySelectorAll('img'));
+        if (imgs.length === 0) return resolve();
+        let doneCount = 0;
+        const finish = () => {
+          doneCount += 1;
+          if (doneCount >= imgs.length) resolve();
+        };
+        imgs.forEach((img) => {
+          if (img.complete) finish();
+          else {
+            img.addEventListener('load', finish, { once: true });
+            img.addEventListener('error', finish, { once: true });
+          }
+        });
+        setTimeout(resolve, 350);
+      });
+
       window.print();
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
       printArea.classList.add('hidden');
+      printArea.innerHTML = '';
     }
 
     async function triggerSeparatedPrint(order) {
-      const kitchenPrinter = (localStorage.getItem('kitchenPrinter') || '').trim();
-      const cashierPrinter = (localStorage.getItem('cashierPrinter') || '').trim();
+      const kitchenPrinter = getEffectivePrinter('kitchen');
+      const cashierPrinter = getEffectivePrinter('cashier');
 
       const kitchenHtml = buildKitchenTicketHTML(order);
-      await printSingleTicket(kitchenHtml, kitchenPrinter);
+      const cashierHtml = buildCashierInvoiceHTML(order);
 
-      const isTakeawayOrHasDriver = order.type !== 'delivery' || Boolean(order.driverId);
-      if (isTakeawayOrHasDriver) {
-        const cashierHtml = buildCashierInvoiceHTML(order);
-        await printSingleTicket(cashierHtml, cashierPrinter);
-      }
+      await printSingleTicket(kitchenHtml, kitchenPrinter);
+      await printSingleTicket(cashierHtml, cashierPrinter);
     }
 
     window.printCategoryItemsReport = async () => {
@@ -4157,22 +4386,21 @@
       const sectionsHtml = catNames.map(catName => {
         const g = grouped[catName];
         const rows = Object.entries(g.items).map(([iName, info]) => `
-          <tr style="border-bottom:1px dotted #999;">
-            <td style="padding:4px 0; font-size:13px; font-weight:800;">${iName}</td>
-            <td style="text-align:center; padding:4px 0; font-size:13px; font-weight:900;">${info.qty}</td>
-            <td style="text-align:left; padding:4px 0; font-size:13px; font-weight:900;">${info.revenue}</td>
+          <tr style="border-bottom:1px dotted #999; color:#000;">
+            <td style="padding:2.5px 0; font-size:10px; font-weight:800; color:#000;">${iName}</td>
+            <td style="text-align:center; padding:2.5px 0; font-size:10px; font-weight:900; color:#000;">${info.qty}</td>
+            <td style="text-align:left; padding:2.5px 0; font-size:10px; font-weight:900; color:#000;">${info.revenue}</td>
           </tr>
         `).join('');
 
         return `
-          <div style="margin-top:8px; border:2px solid #000; padding:5px;">
-            <div style="display:flex; justify-content:space-between; background:#000; color:#fff; padding:4px 6px; font-size:15px; font-weight:900;">
+          <div style="margin-top:5px; border:2px solid #000; padding:4px; color:#000;">
+            <div style="border-bottom:2px solid #000; padding:2.5px 3px; font-size:11.5px; font-weight:900; color:#000;">
               <span>قسم: ${catName}</span>
-              <span>${g.catTotalRevenue} ج.م</span>
             </div>
-            <table style="width:100%; border-collapse:collapse; margin-top:4px;">
+            <table style="width:100%; border-collapse:collapse; margin-top:2px; color:#000;">
               <thead>
-                <tr style="border-bottom:1px solid #000; font-size:12px; font-weight:900;">
+                <tr style="border-bottom:1px solid #000; font-size:9.5px; font-weight:900; color:#000;">
                   <th style="text-align:right;">الصنف</th>
                   <th style="text-align:center;">الكمية</th>
                   <th style="text-align:left;">الإجمالي</th>
@@ -4180,49 +4408,53 @@
               </thead>
               <tbody>${rows}</tbody>
             </table>
+            <div style="display:flex; justify-content:space-between; border-top:2px solid #000; margin-top:3px; padding-top:3px; font-size:11px; font-weight:900; color:#000;">
+              <span>إجمالي ${catName} (${g.catTotalQty}):</span>
+              <span>${g.catTotalRevenue} ج.م</span>
+            </div>
           </div>
         `;
       }).join('');
 
       const html = `
         <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:800; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:6px; margin-bottom:6px;">
-            <div style="font-size:20px; font-weight:900;">مطعم الركن الشامي</div>
-            <div style="font-size:16px; font-weight:900;">تقرير مبيعات الأصناف حسب الأقسام</div>
-            <div style="font-size:12px;">${new Date().toLocaleString('ar-EG')}</div>
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:4px;">
+            <div style="font-size:15px; font-weight:900;">مطعم الركن الشامي</div>
+            <div style="font-size:11.5px; font-weight:900;">تقرير مبيعات الأصناف حسب الأقسام</div>
+            <div style="font-size:9.5px;">${new Date().toLocaleString('ar-EG')}</div>
           </div>
           ${sectionsHtml}
-          <div style="margin-top:10px; border-top:2px solid #000; padding-top:6px; font-size:14px; font-weight:900; line-height:1.7;">
+          <div style="margin-top:6px; border-top:2px solid #000; padding-top:4px; font-size:11px; font-weight:900; line-height:1.55;">
             <div style="display:flex; justify-content:space-between;"><span>عدد الأوردرات:</span><span>${validOrders.length}</span></div>
             <div style="display:flex; justify-content:space-between;"><span>مبيعات النقدي:</span><span>${cashSales} ج.م</span></div>
             <div style="display:flex; justify-content:space-between;"><span>مبيعات الفيزا:</span><span>${visaSales} ج.م</span></div>
-            <div style="display:flex; justify-content:space-between; font-size:17px; border-top:1px dashed #000; padding-top:4px;"><span>الإجمالي العام:</span><span>${totalSales} ج.م</span></div>
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; border-top:1px dashed #000; padding-top:3px;"><span>الإجمالي العام:</span><span>${totalSales} ج.م</span></div>
           </div>
           ${getStorePhonesFooterHTML()}
         </div>
       `;
-      await printSingleTicket(html, localStorage.getItem('cashierPrinter'));
+      await printSingleTicket(html, getEffectivePrinter('cashier'));
     };
 
     window.printShiftSummary = async () => {
       const { validOrders, totalSales, cashSales, visaSales } = getShiftCashAndVisaTotals();
       const html = `
-        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:6px; border:2px solid #000; font-weight:900; box-sizing:border-box;">
-          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:5px; margin-bottom:6px;">
-            <div style="font-size:19px;">مطعم الركن الشامي</div>
-            <div style="font-size:15px;">تقرير ملخص الوردية</div>
-            <div style="font-size:12px; font-weight:700;">${new Date().toLocaleString('ar-EG')}</div>
+        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; border:2px solid #000; font-weight:900; box-sizing:border-box;">
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:4px;">
+            <div style="font-size:14.5px;">مطعم الركن الشامي</div>
+            <div style="font-size:12px;">تقرير ملخص الوردية</div>
+            <div style="font-size:9.5px; font-weight:700;">${new Date().toLocaleString('ar-EG')}</div>
           </div>
-          <div style="font-size:14px; line-height:1.7;">
+          <div style="font-size:11px; line-height:1.55;">
             <div>عدد الأوردرات المنفذة: ${validOrders.length}</div>
             <div>مبيعات النقدي (كاش): ${cashSales} ج.م</div>
             <div>مبيعات الفيزا (Visa): ${visaSales} ج.م</div>
-            <div style="font-size:17px; border-top:1px dashed #000; margin-top:4px; padding-top:4px;">إجمالي المبيعات: ${totalSales} ج.م</div>
+            <div style="font-size:12.5px; border-top:1px dashed #000; margin-top:3px; padding-top:3px;">إجمالي المبيعات: ${totalSales} ج.م</div>
           </div>
           ${getStorePhonesFooterHTML()}
         </div>
       `;
-      await printSingleTicket(html, localStorage.getItem('cashierPrinter'));
+      await printSingleTicket(html, getEffectivePrinter('cashier'));
     };
   </script>
 </body>
