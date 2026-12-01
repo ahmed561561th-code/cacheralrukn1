@@ -620,7 +620,7 @@
             <p class="text-xs text-slate-500 font-bold">أوردرات الدليفري لا تُضاف للأصناف ولا للخزنة إلا بعد تحصيلها من الطيار</p>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button onclick="printCategoryItemsReport()" class="bg-purple-700 hover:bg-purple-800 text-white px-4 py-2.5 rounded-xl font-black text-sm">🖨️ طباعة تقرير الأصناف بالأقسام</button>
+            <button onclick="printCategoryItemsReport()" class="bg-purple-700 hover:bg-purple-800 text-white px-4 py-2.5 rounded-xl font-black text-sm">🍽️ ملخص الأصناف وطباعته</button>
             <button onclick="printShiftSummary()" class="bg-slate-800 text-white px-4 py-2.5 rounded-xl font-black text-sm">🖨️ طباعة ملخص الوردية</button>
             <button onclick="openCloseDayShiftModal()" class="bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-xl font-black text-sm">🔒 تقفيل اليومية وتصفير العداد (#1)</button>
           </div>
@@ -1474,7 +1474,20 @@
           state.zones = snap.zones || {};
           state.drivers = snap.drivers || {};
           state.customers = snap.customers || {};
-          state.orders = snap.orders || {};
+          const snapShift = normalizeDateStr(snap.shiftDate || calendarTodayStr());
+          const loadedOrders = {};
+          Object.entries(snap.orders || {}).forEach(([id, o]) => {
+            if (!o) return;
+            if (o.status === 'pending_online') {
+              loadedOrders[id] = o;
+              return;
+            }
+            const oDay = normalizeDateStr(o.date || o.createdAt);
+            if (oDay === snapShift) {
+              loadedOrders[id] = { ...o, date: snapShift };
+            }
+          });
+          state.orders = loadedOrders;
           state.closedShifts = Array.isArray(snap.closedShifts) ? snap.closedShifts : (snap.closedShifts ? Object.values(snap.closedShifts) : []);
           state.systemUsers = snap.systemUsers || [];
           state.shiftDate = normalizeDateStr(snap.shiftDate || calendarTodayStr());
@@ -2327,7 +2340,23 @@
     });
 
     onValue(ref(db, 'orders'), (snap) => {
-      const remoteOrders = snap.val() || {};
+      const rawRemote = snap.val() || {};
+      const remoteOrders = {};
+      const shiftDay = todayStr();
+      Object.entries(rawRemote).forEach(([id, o]) => {
+        if (!o || typeof o !== 'object') return;
+        if (o.status === 'pending_online') {
+          remoteOrders[id] = o;
+          return;
+        }
+        const oDay = normalizeDateStr(o.date || o.createdAt);
+        if (oDay === shiftDay) {
+          remoteOrders[id] = { ...o, date: shiftDay };
+        } else if (isOrderCountedInVaultAndItems(o)) {
+          recordOrderInMonthLedger({ id, ...o, date: oDay }, true);
+        }
+      });
+
       const syncedClientIds = new Set(
         Object.values(remoteOrders).map(o => o && o.clientOrderId).filter(Boolean)
       );
@@ -3150,24 +3179,55 @@
       renderOrdersPage();
     };
 
+    function isOrderInCurrentShift(o) {
+      if (!o || typeof o !== 'object') return false;
+      const shiftDay = todayStr();
+      const orderDay = normalizeDateStr(o.date || o.createdAt);
+      if (!orderDay) return false;
+      if (orderDay !== shiftDay) return false;
+      if (o.createdAt) {
+        const createdDay = normalizeDateStr(o.createdAt);
+        if (createdDay && createdDay !== shiftDay) return false;
+      }
+      return true;
+    }
+
     function getDeduplicatedTodayOrders() {
       const seen = new Map();
-      Object.entries(state.orders).forEach(([id, o]) => {
+      const shiftDay = todayStr();
+      Object.entries(state.orders || {}).forEach(([id, o]) => {
         if (!o || o.status === 'pending_online' || o.status === 'rejected') return;
-        const key = o.clientOrderId || (o.orderNumber ? `num_${normalizeDateStr(o.date || o.createdAt)}_${o.orderNumber}` : id);
+        if (!isOrderInCurrentShift(o)) return;
+        const hasValidNum = o.orderNumber !== undefined && o.orderNumber !== null && String(o.orderNumber).trim() !== '' && String(o.orderNumber) !== 'undefined';
+        const key = o.clientOrderId || (hasValidNum ? `num_${shiftDay}_${Number(o.orderNumber)}` : `id_${id}`);
         const existing = seen.get(key);
         if (!existing) {
           seen.set(key, [id, o]);
         } else {
           const [prevId, prevOrder] = existing;
-          if (String(prevId).startsWith('local_') && !String(id).startsWith('local_')) {
+          const prevHasNum = prevOrder.orderNumber !== undefined && prevOrder.orderNumber !== null && String(prevOrder.orderNumber).trim() !== '' && String(prevOrder.orderNumber) !== 'undefined';
+          if (!prevHasNum && hasValidNum) {
+            seen.set(key, [id, o]);
+          } else if (String(prevId).startsWith('local_') && !String(id).startsWith('local_')) {
             seen.set(key, [id, o]);
           } else if ((o.updatedAt || o.createdAt || 0) > (prevOrder.updatedAt || prevOrder.createdAt || 0)) {
             seen.set(key, [id, o]);
           }
         }
       });
-      return Array.from(seen.values());
+
+      return Array.from(seen.values()).sort((a, b) => {
+        const oa = a[1] || {};
+        const ob = b[1] || {};
+        const na = Number(oa.orderNumber);
+        const nb = Number(ob.orderNumber);
+        const aValid = !isNaN(na) && na > 0;
+        const bValid = !isNaN(nb) && nb > 0;
+        if (aValid && bValid && na !== nb) return na - nb;
+        if (aValid && !bValid) return -1;
+        if (!aValid && bValid) return 1;
+        return Number(oa.createdAt || 0) - Number(ob.createdAt || 0);
+      });
     }
 
     function renderOrdersPage() {
@@ -3182,14 +3242,14 @@
         return;
       }
 
-      grid.innerHTML = list.map(([id, o]) => {
+      grid.innerHTML = list.map(([id, o], idx) => {
         const isCancelled = o.status === 'cancelled';
         const isDeliveryUnsettled = o.type === 'delivery' && !isCancelled && !o.settledInVault;
         return `
           <div class="bg-white border ${isCancelled ? 'border-red-300 opacity-75' : 'border-slate-200'} rounded-2xl p-4 shadow-sm space-y-3">
             <div class="flex justify-between items-center border-b pb-2 gap-2">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="bg-slate-900 text-amber-400 font-black px-3 py-1 rounded-lg text-base">#${o.orderNumber}</span>
+                <span class="bg-slate-900 text-amber-400 font-black px-3 py-1 rounded-lg text-base">#${(o.orderNumber !== undefined && o.orderNumber !== null && String(o.orderNumber) !== 'undefined' && String(o.orderNumber).trim() !== '') ? o.orderNumber : (list.length - idx)}</span>
                 <span class="text-[11px] font-black text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-lg">🕒 وقت الضرب: ${formatPunchTime(o.createdAt)}</span>
               </div>
               <div class="flex items-center gap-1.5">
@@ -4226,6 +4286,167 @@
       `;
     }
 
+
+    function buildItemsSummaryFromOrdersList(ordersArr) {
+      const grouped = {};
+      const itemById = Object.entries(state.items || {});
+      const normalizeText = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+      function resolveCatName(item) {
+        if (item.categoryName && String(item.categoryName).trim()) {
+          const directCat = String(item.categoryName).trim();
+          const matchedEntry = Object.entries(state.categories || {}).find(([_, c]) => c && normalizeText(c.name) === normalizeText(directCat));
+          return matchedEntry ? matchedEntry[1].name : directCat;
+        }
+        if (item.category && String(item.category).trim()) {
+          const directCat = String(item.category).trim();
+          const matchedEntry = Object.entries(state.categories || {}).find(([_, c]) => c && normalizeText(c.name) === normalizeText(directCat));
+          return matchedEntry ? matchedEntry[1].name : directCat;
+        }
+        const directMeta = state.items[item.id];
+        let catId = item.categoryId || directMeta?.categoryId || '';
+        if (!catId && item.name) {
+          const normName = normalizeText(item.name);
+          const foundByName = itemById.find(([_, m]) => m && normalizeText(m.name) === normName);
+          if (foundByName) catId = foundByName[1].categoryId || '';
+        }
+        if (catId && state.categories[catId]?.name) return state.categories[catId].name;
+        if (directMeta?.categoryName) return directMeta.categoryName;
+        return 'أقسام أخرى';
+      }
+
+      (ordersArr || []).forEach(o => {
+        if (!o || o.status === 'cancelled' || o.status === 'rejected' || o.status === 'pending_online') return;
+        (o.items || []).forEach(item => {
+          const catName = resolveCatName(item);
+          if (!grouped[catName]) grouped[catName] = { items: {}, catTotalQty: 0, catTotalRevenue: 0 };
+          const iName = item.name;
+          const qty = Number(item.qty || 1);
+          const rev = qty * Number(item.price || 0);
+          if (!grouped[catName].items[iName]) grouped[catName].items[iName] = { qty: 0, revenue: 0 };
+          grouped[catName].items[iName].qty += qty;
+          grouped[catName].items[iName].revenue += rev;
+          grouped[catName].catTotalQty += qty;
+          grouped[catName].catTotalRevenue += rev;
+        });
+      });
+      return grouped;
+    }
+
+    function getOrdersForClosedShift(rec) {
+      if (!rec) return [];
+      const day = normalizeDateStr(rec.shiftDate || '');
+      const fromLedger = (state.monthLedger || [])
+        .filter(x => x && x.rawOrder && normalizeDateStr(x.date || x.rawOrder.date || x.rawOrder.createdAt) === day)
+        .map(x => x.rawOrder);
+      if (fromLedger.length > 0) return fromLedger;
+      if (Array.isArray(rec.ordersSnapshot) && rec.ordersSnapshot.length > 0) {
+        return rec.ordersSnapshot.map(o => ({ ...o, items: o.items || [] }));
+      }
+      return [];
+    }
+
+    window.openShiftItemsSummaryModal = (idx) => {
+      const list = getSortedClosedShifts();
+      const rec = list[idx];
+      if (!rec) return showToastModal('تعذر العثور على بيانات هذه الوردية', '⚠️');
+      const shiftOrders = getOrdersForClosedShift(rec);
+      const grouped = buildItemsSummaryFromOrdersList(shiftOrders);
+      const catNames = Object.keys(grouped);
+
+      document.getElementById('shiftDetailsTitle').textContent = `🍽️ ملخص أصناف وردية ${rec.shiftDate || '-'}`;
+      document.getElementById('shiftDetailsSubtitle').textContent = `الأصناف المطلوبة في هذه الوردية`;
+
+      if (catNames.length === 0) {
+        document.getElementById('shiftDetailsContent').innerHTML = `
+          <div class="bg-slate-50 border rounded-2xl p-4 text-center text-slate-600">
+            لا توجد أصناف تفصيلية محفوظة لهذه الوردية (إجمالي المبيعات: <b>${rec.grandTotal || 0} ج.م</b>).
+          </div>
+        `;
+      } else {
+        let totalQty = 0, totalRev = 0;
+        const blocksHtml = catNames.map(catName => {
+          const g = grouped[catName];
+          totalQty += g.catTotalQty;
+          totalRev += g.catTotalRevenue;
+          return `
+            <div class="border rounded-2xl p-3 bg-slate-50 space-y-1.5">
+              <div class="font-black text-sm text-slate-900 border-b pb-1">📂 ${catName}</div>
+              ${Object.entries(g.items).map(([iName, info]) => `
+                <div class="flex justify-between items-center text-xs py-0.5 border-b border-dashed border-slate-200">
+                  <span>${iName} <b>(×${info.qty})</b></span>
+                  <span class="text-red-600 font-black">${info.revenue} ج.م</span>
+                </div>
+              `).join('')}
+              <div class="flex justify-between items-center text-xs font-black pt-1 text-slate-900">
+                <span>إجمالي ${catName} (${g.catTotalQty}):</span>
+                <span>${g.catTotalRevenue} ج.م</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        document.getElementById('shiftDetailsContent').innerHTML = `
+          <div class="space-y-2.5">${blocksHtml}</div>
+          <div class="bg-slate-900 text-white p-3 rounded-2xl flex justify-between items-center text-xs font-black mt-3">
+            <span>إجمالي القطع: ${totalQty}</span>
+            <span class="text-amber-400 text-sm">إجمالي الأصناف: ${totalRev} ج.م</span>
+          </div>
+        `;
+      }
+
+      const reprintBtn = document.getElementById('shiftDetailsReprintBtn');
+      reprintBtn.onclick = () => window.printPastClosedShiftItems(idx);
+      document.getElementById('shiftDetailsModal').classList.remove('hidden');
+    };
+
+    window.printPastClosedShiftItems = async (idx) => {
+      const list = getSortedClosedShifts();
+      const rec = list[idx];
+      if (!rec) return;
+      const shiftOrders = getOrdersForClosedShift(rec);
+      const grouped = buildItemsSummaryFromOrdersList(shiftOrders);
+      const catNames = Object.keys(grouped);
+      let grandQty = 0, grandRev = 0;
+
+      const sectionsHtml = catNames.length ? catNames.map(catName => {
+        const g = grouped[catName];
+        grandQty += g.catTotalQty;
+        grandRev += g.catTotalRevenue;
+        const itemRows = Object.entries(g.items).map(([iName, info]) => `
+          <div style="display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dotted #999; font-size:10px; font-weight:800;">
+            <span>${iName} (×${info.qty})</span>
+            <span>${info.revenue} ج.م</span>
+          </div>
+        `).join('');
+        return `
+          <div style="border:1.5px solid #000; padding:4px; margin-bottom:6px;">
+            <div style="font-size:11.5px; font-weight:900; border-bottom:1.5px solid #000; padding-bottom:2px; margin-bottom:3px;">قسم: ${catName}</div>
+            <div>${itemRows}</div>
+            <div style="display:flex; justify-content:space-between; font-size:10.5px; font-weight:900; border-top:1.5px solid #000; margin-top:3px; padding-top:2px;">
+              <span>إجمالي ${catName} (${g.catTotalQty}):</span>
+              <span>${g.catTotalRevenue} ج.م</span>
+            </div>
+          </div>
+        `;
+      }).join('') : `<div style="text-align:center; font-size:10.5px; padding:6px;">لا توجد أصناف تفصيلية مسجلة لوردية ${rec.shiftDate || ''}</div>`;
+
+      const html = `
+        <div style="width:72mm; margin:0 auto; font-family:'Tajawal',sans-serif; direction:rtl; color:#000; padding:4px; font-weight:900; box-sizing:border-box;">
+          <div style="text-align:center; border-bottom:2px solid #000; padding-bottom:4px; margin-bottom:6px;">
+            <div style="font-size:14.5px;">مطعم الركن الشامي</div>
+            <div style="font-size:11.5px;">ملخص أصناف وردية ${rec.shiftDate || ''}</div>
+          </div>
+          ${sectionsHtml}
+          <div style="border-top:2px solid #000; padding-top:4px; font-size:11.5px;">
+            <div style="display:flex; justify-content:space-between;"><span>إجمالي القطع:</span><span>${grandQty}</span></div>
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-top:2px;"><span>إجمالي قيمة الأصناف:</span><span>${grandRev} ج.م</span></div>
+          </div>
+        </div>
+      `;
+      await printSingleTicket(html, getEffectivePrinter('cashier'));
+    };
+
     window.reprintPastClosedShift = async (idx) => {
       const list = getSortedClosedShifts();
       const rec = list[idx];
@@ -4326,9 +4547,12 @@
             <div class="flex justify-between"><span>الفيزا:</span><b class="text-indigo-700">${rec.visaSales || 0} ج.م</b></div>
             <div class="flex justify-between"><span>الفرق:</span><b class="${diff < 0 ? 'text-red-600' : (diff > 0 ? 'text-blue-700' : 'text-emerald-700')}">${diffText}</b></div>
             <div class="flex justify-between text-sm border-t pt-1.5"><span>الإجمالي:</span><b class="text-red-600">${rec.grandTotal || 0} ج.م</b></div>
-            <div class="grid grid-cols-2 gap-1.5 pt-1">
+            <div class="grid grid-cols-3 gap-1.5 pt-1">
               <button onclick="openShiftDetailsModal(${idx})" class="bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-xl font-black text-xs">
                 📋 تفاصيل الوردية
+              </button>
+              <button onclick="openShiftItemsSummaryModal(${idx})" class="bg-purple-700 hover:bg-purple-800 text-white py-2 rounded-xl font-black text-xs">
+                🍽️ ملخص الأصناف
               </button>
               <button onclick="reprintPastClosedShift(${idx})" class="bg-slate-800 hover:bg-slate-900 text-white py-2 rounded-xl font-black text-xs">
                 🖨️ إعادة طباعة
